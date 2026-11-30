@@ -343,6 +343,35 @@ jobs:
             test "$(wc -c < /tmp/article-image)" -gt 1000
           done
 
+      # 校招树洞：表是首次请求时自动建的、初始纸条也是那时写入，所以发布后要真打一次线上，
+      # 确认未登录能看到首页信息和 6 张预览、写接口对未登录返回 401、网页来源的跨域头齐全。
+      - name: Smoke test treehole
+        env:
+          FUNCTION_URL: ${{ steps.function_url.outputs.url }}
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 40 \
+            "$FUNCTION_URL/treehole/home" -o /tmp/treehole-home.out
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 40 \
+            -H 'Origin: https://www.agent-journey.cn' -D /tmp/treehole-feed.headers \
+            "$FUNCTION_URL/treehole/feed?tab=now" -o /tmp/treehole-feed.out
+          grep -qi '^access-control-allow-origin: https://www.agent-journey.cn' /tmp/treehole-feed.headers
+          node -e "
+            const fs = require('fs');
+            const home = JSON.parse(fs.readFileSync('/tmp/treehole-home.out', 'utf8'));
+            const feed = JSON.parse(fs.readFileSync('/tmp/treehole-feed.out', 'utf8'));
+            if (home.success !== true || home.data?.moods?.length !== 8 || !home.data?.question?.text || !home.data?.help?.lines?.length)
+              throw new Error('invalid treehole home response');
+            if (feed.success !== true || feed.data?.locked !== true || feed.data?.items?.length !== 6)
+              throw new Error('invalid treehole guest feed: ' + JSON.stringify({ locked: feed.data?.locked, items: feed.data?.items?.length }));
+            if (feed.data.items.some(item => !item.alias || !item.content || 'phone' in item || 'userId' in item))
+              throw new Error('treehole feed item shape is wrong');
+            console.log('treehole ok: wall total', feed.data.total);
+          "
+          write_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+            -H 'Content-Type: application/json' -d '{"mood":"fail"}' "$FUNCTION_URL/treehole/checkin")
+          test "$write_code" = "401"
+
   # ── invest-model 定时函数（盯盘/复盘等，独立 job：与 fe-journey 部署互不阻塞）──
   deploy-invest-scheduler:
     # 知识站专用发布不重部署投资定时函数；普通发布/手动运行保持原行为。
