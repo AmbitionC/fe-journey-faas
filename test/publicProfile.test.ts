@@ -80,6 +80,15 @@ function svcWith(user: any) {
     submissionModel: repo,
     problemModel: repo,
     cohortService: { myBadges: async () => [] },
+    badgeService: {
+      membership: async (uid: string) =>
+        uid === '13912345678'
+          ? { since: new Date(Date.now() - 9.5 * 86400000), active: true }
+          : { since: null, active: false },
+      firstVisit: async () => new Date('2026-08-01T02:00:00Z'),
+      publicEarned: async () => ({ worn: [], earned: [], total: 41 }),
+      primaryBadges: async () => new Map(),
+    },
   });
   return svc;
 }
@@ -102,6 +111,19 @@ describe('公开个人主页：隐私', () => {
     assert.strictEqual(data.owner.joinedAt, '2026-08');
     assert.ok(!JSON.stringify(data).includes('13912345678'));
     assert.strictEqual(data.heatmap.length, 365);
+    // 付费会员：天数从第一次付费算起；首次来访给到日
+    assert.deepStrictEqual(data.owner.member.days, 10);
+    assert.strictEqual(data.owner.firstVisitAt, '2026-08-01');
+    assert.ok(data.achievements);
+  });
+
+  it('关闭公开时别人看不到会员和首次来访', async () => {
+    const other: any = await svcWith({
+      ...base,
+      profilePublic: false,
+    }).getProfile('ab12cd34', null);
+    assert.strictEqual(other.owner.member, undefined);
+    assert.strictEqual(other.owner.firstVisitAt, undefined);
   });
 
   it('用户关掉公开：别人只拿到「未公开」，本人照常看到全量', async () => {

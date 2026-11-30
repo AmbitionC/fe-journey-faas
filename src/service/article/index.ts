@@ -389,6 +389,9 @@ export class ArticleService {
     const slugs = await this.publicProfileService
       .profileSlugs(kept.slice(0, 20).map(r => uMap.get(r.userId)).filter(Boolean))
       .catch(() => new Map<string, string>());
+    const primary = await this.publicProfileService
+      .primaryBadges(kept.slice(0, 20).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map());
     const ranked = kept.map((r, i) => ({
       rank: i + 1,
       nickName:
@@ -398,6 +401,7 @@ export class ArticleService {
       avatar: uMap.get(r.userId)?.avatar || '',
       avatarSeed: avatarSeedOf(uMap.get(r.userId)),
       slug: slugs.get(r.userId) || null,
+        badge: primary.get(r.userId) || null,
       count: Number(r.cnt),
       isMe: !!userId && r.userId === userId,
     }));

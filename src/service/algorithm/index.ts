@@ -591,6 +591,9 @@ export class AlgorithmService {
     const slugs = await this.publicProfileService
       .profileSlugs(kept.slice(0, 10).map(r => uMap.get(r.userId)).filter(Boolean))
       .catch(() => new Map<string, string>());
+    const primary = await this.publicProfileService
+      .primaryBadges(kept.slice(0, 10).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map());
     const ranked = kept.map((r, i) => {
       const u = uMap.get(r.userId);
       const isMe = !!userId && r.userId === userId;
@@ -600,6 +603,7 @@ export class AlgorithmService {
         avatar: u?.avatar || '',
         avatarSeed: avatarSeedOf(u),
         slug: slugs.get(r.userId) || null,
+        badge: primary.get(r.userId) || null,
         count: Number(r.cnt),
         isMe,
       };
