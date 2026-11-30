@@ -18,6 +18,8 @@ import { R } from '../common/base.error.utils';
 import { recordSignupSource } from '../common/signupSite';
 import { ReferralService } from '../service/referral';
 import { clientIpFromCtx } from '../common/clientIp';
+import { NoAuth } from '../decorator/noAuth';
+import { NICKNAME_SPACE, randomNickName } from '../common/nickname';
 
 @Provide()
 export class UserHTTPService {
@@ -177,6 +179,21 @@ export class UserHTTPService {
     if (!uid) throw R.unauthorizedError('未登录或登录已过期');
     const res = await this.userService.getUserById(uid);
     return res;
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '随机昵称建议（注册引导 / 设置页「换一个」）：词库组合，纯计算不落库',
+    functionName: 'nicknameSuggest',
+    name: 'nicknameSuggest',
+    path: '/user/nicknameSuggest',
+    method: 'get',
+  })
+  @NoAuth()
+  async nicknameSuggest(@Query('count') count?: string): Promise<any> {
+    const n = Math.min(Math.max(parseInt(String(count || '1'), 10) || 1, 1), 6);
+    const list = new Set<string>();
+    while (list.size < n) list.add(randomNickName());
+    return { success: true, data: { list: [...list], space: NICKNAME_SPACE } };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {

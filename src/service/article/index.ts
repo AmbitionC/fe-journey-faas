@@ -22,10 +22,15 @@ import { computeRadar, RadarDim, RadarInput } from './radar';
 import { LearningService } from '../learning';
 import { avatarSeedOf } from '../../common/avatar';
 import { isRankingExcluded, publicNickName } from '../../common/leaderboard';
+import { displayNickName } from '../../common/nickname';
+import { PublicProfileService } from '../publicProfile';
 
 @Provide()
 export class ArticleService {
   /** 内部/自测账号（与增长复盘同一份名单），不进学习榜 */
+  @Inject()
+  publicProfileService: PublicProfileService;
+
   @Config('growthInternalUserIds')
   internalUserIds: string[];
 
@@ -378,17 +383,26 @@ export class ArticleService {
     const uMap = new Map(users.map(u => [u.phoneNumber, u]));
 
     // 测试 / 巡检账号不上榜，名次按剩下的真实用户重排
-    const ranked = rows
+    const kept = rows
       .filter(r => !isRankingExcluded(uMap.get(r.userId), this.internalUserIds))
-      .slice(0, 100)
-      .map((r, i) => ({
+      .slice(0, 100);
+    // 公开个人主页地址：只给前 20 名（榜上展示的）里公开了主页的人
+    const slugs = await this.publicProfileService
+      .profileSlugs(kept.slice(0, 20).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map<string, string>());
+    const primary = await this.publicProfileService
+      .primaryBadges(kept.slice(0, 20).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map());
+    const ranked = kept.map((r, i) => ({
       rank: i + 1,
       nickName:
         !!userId && r.userId === userId
-          ? uMap.get(r.userId)?.nickName || '匿名用户'
-          : publicNickName(uMap.get(r.userId)?.nickName),
+          ? displayNickName(uMap.get(r.userId)) || '匿名用户'
+          : publicNickName(uMap.get(r.userId)?.nickName, uMap.get(r.userId)),
       avatar: uMap.get(r.userId)?.avatar || '',
       avatarSeed: avatarSeedOf(uMap.get(r.userId)),
+      slug: slugs.get(r.userId) || null,
+        badge: primary.get(r.userId) || null,
       count: Number(r.cnt),
       isMe: !!userId && r.userId === userId,
     }));

@@ -23,6 +23,7 @@ import { phone as phoneRule } from '../common/common.validate.rules';
 import { recordSignupSource } from '../common/signupSite';
 import { clientIpFromCtx } from '../common/clientIp';
 import { ReferralService } from '../service/referral';
+import { randomNickName } from '../common/nickname';
 
 function assertPhone(v: unknown): string {
   const p = String(v || '').trim();
@@ -30,12 +31,9 @@ function assertPhone(v: unknown): string {
   return p;
 }
 
-/** 短信登录自动建号的默认昵称，与前端注册框留空时的「用户_HHMMSS」同一形制（北京时间）。 */
-export function autoNickName(now: number = Date.now()): string {
-  return `用户_${new Date(now + 8 * 3600 * 1000)
-    .toISOString()
-    .slice(11, 19)
-    .replace(/:/g, '')}`;
+/** 短信登录自动建号的默认昵称：词库随机组合（见 common/nickname，2026-11-30 起替换「用户_HHMMSS」）。 */
+export function autoNickName(): string {
+  return randomNickName();
 }
 
 @Provide()

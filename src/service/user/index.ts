@@ -28,6 +28,13 @@ import {
   sniffImage,
 } from '../../common/avatar';
 import { OssService } from '../content/oss';
+import {
+  isLegacyAutoNickName,
+  legacyNickSeed,
+  nicknameFromSeed,
+  normalizeNickName,
+  randomNickName,
+} from '../../common/nickname';
 
 @Provide()
 export class UserService {
@@ -62,6 +69,9 @@ export class UserService {
     // 2. 对当前用户密码进行加密
     const password = bcrypt.hashSync(user.password);
     entity.password = password;
+    // 昵称留空（或旧前端还在发「用户_HHMMSS」）→ 词库随机生成
+    const nick = normalizeNickName(user.nickName);
+    entity.nickName = !nick || isLegacyAutoNickName(nick) ? randomNickName() : nick;
     entity.avatar = 'default';
     entity.inviteCode = uuid().slice(0, 8);
     // 新会员权益暂停发放；仅初始化新用户，不改已有用户的会员列或权益记录。
@@ -99,6 +109,7 @@ export class UserService {
       .where('user.phoneNumber = :userId', { userId })
       .getOne();
     if (userInfo) {
+      await this.migrateLegacyNickName(userInfo);
       // 限时免费：所有人按会员对待，并下发远期到期日，让前端各处会员判定自动通过
       const freeForAll = !!isMembershipFree(this.membershipConfig);
       // 会员判定必须带上到期日。旧写法是 `freeForAll || !!userInfo.isMember`，
@@ -127,6 +138,23 @@ export class UserService {
     return { success: false, message: '用户不存在' };
   }
 
+  /**
+   * 存量「用户_HHMMSS」老昵称（从没改过名的人）登录时换成词库名。
+   * 用 id 做种子确定性生成，和榜单 / 个人主页上对外展示的名字（displayNickName）一致。
+   * 失败不影响取用户信息。
+   */
+  private async migrateLegacyNickName(user: UserEntity): Promise<void> {
+    const seed = legacyNickSeed(user);
+    if (!seed || !isLegacyAutoNickName(user.nickName)) return;
+    const next = nicknameFromSeed(seed);
+    try {
+      await this.userModel.update({ id: user.id } as any, { nickName: next });
+      user.nickName = next;
+    } catch {
+      /* 写库失败就下次再迁 */
+    }
+  }
+
   async updateUser(
     userId: string,
     data: { nickName?: string; avatar?: string }
@@ -134,7 +162,11 @@ export class UserService {
     const user = await this.userModel.findOneBy({ phoneNumber: userId });
     if (!user) throw R.error('用户不存在');
 
-    if (data.nickName !== undefined) user.nickName = data.nickName;
+    if (data.nickName !== undefined) {
+      const nick = normalizeNickName(data.nickName);
+      if (!nick) throw R.error('昵称不能为空');
+      user.nickName = nick;
+    }
     if (data.avatar !== undefined) {
       const avatar = String(data.avatar || '').trim() || 'default';
       if (!isAllowedAvatar(avatar)) throw R.error('头像只能选预设或上传图片');

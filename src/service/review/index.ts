@@ -15,6 +15,7 @@ import { sanitizeForPrompt } from '../ai/sanitize';
 import { uuid } from '../../utils/uuid';
 import { R } from '../../common/base.error.utils';
 import { avatarSeedOf } from '../../common/avatar';
+import { displayNickName } from '../../common/nickname';
 import { runAgentReview } from './agentReview';
 import { codeRunnerConfigured, callCodeRunner } from '../ai/codeRunner';
 
@@ -432,7 +433,7 @@ export class ReviewService {
       scores: review.scores,
       criteriaVerdicts: review.criteriaVerdicts,
       report: review.report,
-      owner: { nickName: user?.nickName || '匿名学员', portfolioSlug: user?.portfolioPublic ? user?.inviteCode : null },
+      owner: { nickName: displayNickName(user) || '匿名学员', portfolioSlug: user?.portfolioPublic ? user?.inviteCode : null },
       passedAt: review.updateTime,
     };
   }
@@ -453,7 +454,7 @@ export class ReviewService {
     if (!user) throw R.error('作品档案不存在');
     // PRD-03 F6：默认不公开，用户主动开启后才对外可见
     if (!user.portfolioPublic) {
-      return { visible: false, owner: { nickName: user.nickName, slug } };
+      return { visible: false, owner: { nickName: displayNickName(user), slug } };
     }
     const userId = user.phoneNumber;
     const passed = await this.submissionModel.find({
@@ -485,7 +486,7 @@ export class ReviewService {
     });
 
     return {
-      owner: { nickName: user.nickName, avatar: user.avatar, avatarSeed: avatarSeedOf(user), slug, headline: user.portfolioHeadline || '' },
+      owner: { nickName: displayNickName(user), avatar: user.avatar, avatarSeed: avatarSeedOf(user), slug, headline: user.portfolioHeadline || '' },
       projects,
       skillCurve: await this.skillCurve(userId),
       // 结营徽章（PRD-06 F6 作品档案联动）

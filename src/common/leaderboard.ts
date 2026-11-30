@@ -1,3 +1,5 @@
+import { displayNickName } from './nickname';
+
 /**
  * 排行榜公共小工具（学习榜 / 刷题榜共用）。
  *
@@ -5,8 +7,12 @@
  * 但不少人注册时直接把手机号或长串数字填成了昵称，原样上榜等于把手机号公开，
  * 所以别人的昵称里 ≥7 位的连续数字一律打码（本人看自己那行不打码）。
  */
-export function publicNickName(nick: string | null | undefined): string {
-  const name = (nick || '').trim();
+export function publicNickName(
+  nick: string | null | undefined,
+  user?: { id?: string | number } | null
+): string {
+  // 老的「用户_HHMMSS」按 id 换成词库名（与本人下次登录迁移成的名字一致，见 common/nickname）
+  const name = displayNickName({ id: user?.id, nickName: nick });
   if (!name) return '匿名用户';
   return name.replace(/\d{7,}/g, run => {
     const keepHead = 3;

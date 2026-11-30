@@ -8,8 +8,9 @@ export class UserDTO extends BaseDTO<UserEntity> {
   @Rule(phone.error(R.validateError('无效的手机号格式')))
   phoneNumber: string;
 
-  @Rule(requiredString.error(R.validateError('用户名称不能为空')))
-  nickName: string;
+  /** 留空则后端按词库随机生成（common/nickname） */
+  @Rule(RuleType.string().allow(null, '').max(40))
+  nickName?: string;
 
   @Rule(requiredString.error(R.validateError('密码不能为空')))
   password: string;
