@@ -6,6 +6,7 @@ import {
   sendErrorMessage,
 } from '../src/service/auth/sms';
 import { AuthHTTPService, autoNickName } from '../src/function/auth';
+import { isGeneratedNickName } from '../src/common/nickname';
 
 /**
  * 短信验证码（阿里云号码认证·短信认证，2026-10-27）。
@@ -509,7 +510,7 @@ describe('短信验证码（号码认证·短信认证）', () => {
       });
       assert.strictEqual(r.data.isNew, true);
       assert.strictEqual(r.data.token, 'new');
-      assert.match(log.created.nickName, /^用户_\d{6}$/);
+      assert.ok(isGeneratedNickName(log.created.nickName), log.created.nickName);
       assert.ok(log.created.password.length >= 32, '随机密码');
     });
 
@@ -587,11 +588,12 @@ describe('短信验证码（号码认证·短信认证）', () => {
       assert.strictEqual(r.data.token, 't-13800000027');
     });
 
-    it('自动昵称按北京时间', () => {
-      assert.strictEqual(
-        autoNickName(Date.UTC(2026, 9, 27, 1, 2, 3)),
-        '用户_090203'
-      );
+    it('自动昵称取自词库组合，不再是「用户_HHMMSS」', () => {
+      for (let i = 0; i < 50; i++) {
+        const n = autoNickName();
+        assert.ok(isGeneratedNickName(n), n);
+        assert.ok(!/^用户_/.test(n), n);
+      }
     });
   });
 });

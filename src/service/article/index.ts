@@ -22,6 +22,7 @@ import { computeRadar, RadarDim, RadarInput } from './radar';
 import { LearningService } from '../learning';
 import { avatarSeedOf } from '../../common/avatar';
 import { isRankingExcluded, publicNickName } from '../../common/leaderboard';
+import { displayNickName } from '../../common/nickname';
 import { PublicProfileService } from '../publicProfile';
 
 @Provide()
@@ -393,8 +394,8 @@ export class ArticleService {
       rank: i + 1,
       nickName:
         !!userId && r.userId === userId
-          ? uMap.get(r.userId)?.nickName || '匿名用户'
-          : publicNickName(uMap.get(r.userId)?.nickName),
+          ? displayNickName(uMap.get(r.userId)) || '匿名用户'
+          : publicNickName(uMap.get(r.userId)?.nickName, uMap.get(r.userId)),
       avatar: uMap.get(r.userId)?.avatar || '',
       avatarSeed: avatarSeedOf(uMap.get(r.userId)),
       slug: slugs.get(r.userId) || null,
