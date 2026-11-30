@@ -7,6 +7,7 @@ import { EntitlementService } from '../entitlement';
 import { R } from '../../common/base.error.utils';
 import { isRankingExcluded } from '../../common/leaderboard';
 import { bjDay } from '../../common/publicProfile';
+import { PRACTICE_MODULES, stateKey } from '../practice/state';
 import {
   BADGES,
   BADGE_MAP,
@@ -251,6 +252,31 @@ export class BadgeService {
     return best;
   }
 
+  /** 某个模块的练一练记录：答过几篇、几篇全对、哪些天做过 */
+  private async practiceStats(module: string, uid: string) {
+    const out = { answered: 0, perfect: 0, days: [] as string[] };
+    const raw = await this.safe(
+      () => this.redisService.get(stateKey(module, uid)),
+      null as any
+    );
+    if (!raw) return out;
+    let state: any;
+    try {
+      state = JSON.parse(raw);
+    } catch {
+      return out;
+    }
+    for (const rec of Object.values(state?.practice || {}) as any[]) {
+      const answers = Object.values(rec || {}) as any[];
+      if (!answers.length) continue;
+      out.answered++;
+      if (answers.length >= 3 && answers.every(a => a?.correct)) out.perfect++;
+      for (const a of answers)
+        if (Number(a?.at) > 0) out.days.push(bjDay(Number(a.at)));
+    }
+    return out;
+  }
+
   /** 这个人当前的全部指标（全部来自库里的真实行为数据） */
   async metrics(user: UserEntity, now = new Date()): Promise<BadgeMetrics> {
     const uid = user.phoneNumber;
@@ -354,6 +380,9 @@ export class BadgeService {
       this.membership(uid),
       this.bestRank(uid),
     ]);
+    const practice = await Promise.all(
+      PRACTICE_MODULES.map(mod => this.practiceStats(mod, uid))
+    );
 
     let modules = 0;
     for (const r of byModule) {
@@ -383,6 +412,12 @@ export class BadgeService {
       (x: any) => Number(x.n) > 0 && Number(x.c) >= Number(x.n)
     ).length;
     for (const x of quizzes) if (x.t) activeDays.add(bjDay(x.t));
+    // 文章里的「练一练」存在 Redis（service/practice/state.ts）：一篇算一次，至少 3 题全对算满分
+    for (const p of practice) {
+      m.quizzes += p.answered;
+      m.quizPerfect += p.perfect;
+      for (const d of p.days) activeDays.add(d);
+    }
     m.longestStreak = longestRun(activeDays);
 
     const night = new Set<string>();

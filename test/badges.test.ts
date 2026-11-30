@@ -144,7 +144,32 @@ function fakeService(tables: Record<string, any[]>, existing: string[] = []) {
       }),
     },
     entitlementService: { hasActiveSkillMembership: async () => false },
-    redisService: { set: async () => 'OK' },
+    redisService: {
+      set: async () => 'OK',
+      get: async (k: string) =>
+        k === 'practice:state:knowledge:13900000000'
+          ? JSON.stringify({
+              practice: {
+                a1: {
+                  q1: {
+                    choice: 'A',
+                    correct: true,
+                    at: Date.parse('2026-11-06T02:00:00Z'),
+                  },
+                  q2: { choice: 'B', correct: true, at: 1 },
+                  q3: { choice: 'C', correct: true, at: 1 },
+                },
+                a2: {
+                  q1: {
+                    choice: 'A',
+                    correct: false,
+                    at: Date.parse('2026-11-06T03:00:00Z'),
+                  },
+                },
+              },
+            })
+          : null,
+    },
   });
   return { svc, writes };
 }
@@ -184,10 +209,11 @@ describe('徽章发放', () => {
     assert.strictEqual(m.articlesRead, 52);
     assert.strictEqual(m.interviewRead, 12);
     assert.strictEqual(m.modulesRead, 2);
-    assert.strictEqual(m.longestStreak, 5); // 11-01 ~ 11-05
+    assert.strictEqual(m.longestStreak, 6); // 11-01 ~ 11-06（11-06 是文章练一练）
+    assert.strictEqual(m.quizzes, 3); // quiz_attempt 1 + 练一练 2 篇
     assert.strictEqual(m.algoSolved, 2);
     assert.strictEqual(m.hardSolved, 1);
-    assert.strictEqual(m.quizPerfect, 1);
+    assert.strictEqual(m.quizPerfect, 2);
     assert.strictEqual(m.earlyDays, 1);
     assert.strictEqual(m.nightDays, 1);
     assert.strictEqual(m.memberPaid, 0);
