@@ -78,6 +78,7 @@ export class GrowthHTTPService {
       daily,
       signupAudit,
       aiUsage,
+      trialUsage,
       events,
       selfReported,
       manuallyVerifiedPdf,
@@ -98,6 +99,7 @@ export class GrowthHTTPService {
         this.growthService.daily(days, excludeUsers).catch(() => null),
         this.growthService.signupAudit(days, excludeUsers).catch(() => null),
         this.growthService.aiUsage(days, excludeUsers).catch(() => null),
+        this.growthService.trialUsage(days, excludeUsers).catch(() => null),
         // 全量事件计数（非白名单）。channels 只统计 CONVERSION_EVENTS 里的那几个，
         // 2026-09-20 复盘就卡在这上面：上周立的判据是「iris_quota_cta_click ≥ 1」，
         // 而这个新埋点不在白名单里，导出里根本看不到它，自己定的判据自己验不了。
@@ -128,6 +130,7 @@ export class GrowthHTTPService {
         daily,
         signupAudit,
         aiUsage,
+        trialUsage,
         events,
         selfReported,
         manuallyVerifiedPdf,
