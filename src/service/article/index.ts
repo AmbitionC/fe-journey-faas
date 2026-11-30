@@ -1,4 +1,4 @@
-import { Inject, Provide } from '@midwayjs/core';
+import { Config, Inject, Provide } from '@midwayjs/core';
 import { beijingDate } from '../../common/readingQuota';
 import { InjectEntityModel } from '@midwayjs/typeorm';
 import { RedisService } from '@midwayjs/redis';
@@ -21,10 +21,14 @@ import { computeReviewDue, ReviewDueItem } from './reviewSchedule';
 import { computeRadar, RadarDim, RadarInput } from './radar';
 import { LearningService } from '../learning';
 import { avatarSeedOf } from '../../common/avatar';
-import { publicNickName } from '../../common/leaderboard';
+import { isRankingExcluded, publicNickName } from '../../common/leaderboard';
 
 @Provide()
 export class ArticleService {
+  /** 内部/自测账号（与增长复盘同一份名单），不进学习榜 */
+  @Config('growthInternalUserIds')
+  internalUserIds: string[];
+
   @InjectEntityModel(NavConfigEntity)
   navConfigModel: Repository<NavConfigEntity>;
 
@@ -364,7 +368,7 @@ export class ArticleService {
       .andWhere('v.viewDate >= :monthStart', { monthStart })
       .groupBy('v.fingerprint')
       .orderBy('cnt', 'DESC')
-      .limit(100)
+      .limit(120)
       .getRawMany();
 
     const ids = rows.map(r => r.userId);
@@ -373,7 +377,11 @@ export class ArticleService {
       : [];
     const uMap = new Map(users.map(u => [u.phoneNumber, u]));
 
-    const ranked = rows.map((r, i) => ({
+    // 测试 / 巡检账号不上榜，名次按剩下的真实用户重排
+    const ranked = rows
+      .filter(r => !isRankingExcluded(uMap.get(r.userId), this.internalUserIds))
+      .slice(0, 100)
+      .map((r, i) => ({
       rank: i + 1,
       nickName:
         !!userId && r.userId === userId

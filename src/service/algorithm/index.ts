@@ -1,4 +1,4 @@
-import { Inject, Provide } from '@midwayjs/core';
+import { Config, Inject, Provide } from '@midwayjs/core';
 import { InjectEntityModel } from '@midwayjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AlgorithmProblemEntity } from '../../entity/algorithm/problem';
@@ -10,7 +10,11 @@ import { AlgorithmCodeDraftEntity } from '../../entity/algorithm/codeDraft';
 import { AlgorithmProblemFlagEntity } from '../../entity/algorithm/problemFlag';
 import { UserEntity } from '../../entity/user';
 import { avatarSeedOf } from '../../common/avatar';
-import { beijingMonthStart, publicNickName } from '../../common/leaderboard';
+import {
+  beijingMonthStart,
+  isRankingExcluded,
+  publicNickName,
+} from '../../common/leaderboard';
 import { Judge0ClientService } from './judge0Client';
 import {
   CLIENT_JUDGE_UNSUPPORTED_MESSAGE,
@@ -39,6 +43,10 @@ let refsCache: { version: string; map: Map<string, InterviewRefs> } | null =
 
 @Provide()
 export class AlgorithmService {
+  /** 内部/自测账号（与增长复盘同一份名单），不进刷题榜 */
+  @Config('growthInternalUserIds')
+  internalUserIds: string[];
+
   @InjectEntityModel(AlgorithmProblemEntity)
   problemModel: Repository<AlgorithmProblemEntity>;
 
@@ -562,7 +570,7 @@ export class AlgorithmService {
         .groupBy('s.userId')
         .orderBy('cnt', 'DESC')
         .addOrderBy('lastAt', 'ASC')
-        .limit(100)
+        .limit(120)
         .getRawMany();
 
     const ids = rows.map(r => r.userId);
@@ -571,7 +579,11 @@ export class AlgorithmService {
       : [];
     const uMap = new Map(users.map(u => [u.phoneNumber, u]));
 
-    const ranked = rows.map((r, i) => {
+    // 测试 / 巡检账号不上榜，名次按剩下的真实用户重排
+    const ranked = rows
+      .filter(r => !isRankingExcluded(uMap.get(r.userId), this.internalUserIds))
+      .slice(0, 100)
+      .map((r, i) => {
       const u = uMap.get(r.userId);
       const isMe = !!userId && r.userId === userId;
       return {

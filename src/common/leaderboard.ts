@@ -26,3 +26,33 @@ export function beijingMonthStart(now: Date = new Date()): Date {
   const m = bj.getUTCMonth();
   return new Date(Date.UTC(y, m, 1) - 8 * 3600 * 1000);
 }
+
+/**
+ * 测试 / 巡检账号不参与任何公开排行榜（2026-11-30 owner：算法榜第一名是「巡检测试」）。
+ *
+ * 三种标记，任一命中即排除（只影响榜单展示，账号本身照常可用）：
+ * 1. 账号 role = 'test'：以后新建测试账号直接把 role 设成 test，最干净；
+ * 2. 手机号在 GROWTH_INTERNAL_USER_IDS（增长复盘已在用的「内部/自测账号」名单）里；
+ * 3. 昵称明显是测试号：巡检 / 拨测 / 自测 / 回归测试 / 测试账号 / 机器人 / test、qa、bot 之类。
+ *    只认这些明确字样，「测试工程师小王」这种真实昵称不会被误伤。
+ */
+const TEST_NICK_RE =
+  /巡检|拨测|自测|回归测试|冒烟|测试(账号|帐号|号|用户|专用)|机器人|^\s*(test|qa|bot|robot|probe|smoke)[\s_\-\d]*$/i;
+
+export function isTestNickName(nick: string | null | undefined): boolean {
+  return TEST_NICK_RE.test(String(nick || ''));
+}
+
+export function isRankingExcluded(
+  user:
+    | { phoneNumber?: string; nickName?: string | null; role?: string | null }
+    | null
+    | undefined,
+  internalUserIds: string[] = []
+): boolean {
+  if (!user) return false;
+  if (String(user.role || '').toLowerCase() === 'test') return true;
+  if (user.phoneNumber && internalUserIds.includes(String(user.phoneNumber)))
+    return true;
+  return isTestNickName(user.nickName);
+}
