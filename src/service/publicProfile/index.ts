@@ -11,6 +11,7 @@ import { MissionSubmissionEntity } from '../../entity/missionSubmission';
 import { AlgorithmSubmissionEntity } from '../../entity/algorithm/submission';
 import { AlgorithmProblemEntity } from '../../entity/algorithm/problem';
 import { CohortService } from '../cohort';
+import { BadgeService } from '../badge';
 import { R } from '../../common/base.error.utils';
 import { avatarSeedOf } from '../../common/avatar';
 import { isRankingExcluded, publicNickName } from '../../common/leaderboard';
@@ -61,6 +62,9 @@ export class PublicProfileService {
   @Inject()
   cohortService: CohortService;
 
+  @Inject()
+  badgeService: BadgeService;
+
   /** 这个账号的主页别人能不能看（测试号永远不能；用户关掉了也不能） */
   isProfileVisible(user: UserEntity | null | undefined): boolean {
     if (!user) return false;
@@ -84,6 +88,16 @@ export class PublicProfileService {
       out.set(u.phoneNumber, code);
     }
     return out;
+  }
+
+  /** 排行榜：这些人佩戴的主徽章（手机号 → 徽章），只给公开主页的人 */
+  async primaryBadges(users: UserEntity[]) {
+    const visible = (users || []).filter(
+      u => u?.phoneNumber && this.isProfileVisible(u)
+    );
+    return this.badgeService
+      .primaryBadges(visible.map(u => u.phoneNumber))
+      .catch(() => new Map());
   }
 
   private async ensureInviteCode(u: UserEntity): Promise<string> {
@@ -158,6 +172,29 @@ export class PublicProfileService {
     if (!visible && !isMe) return { visible: false, isMe, owner };
 
     const uid = user.phoneNumber;
+    // 会员（只认付过费且现在有效的，试用不算）、第一次来访、徽章 —— 2026-11-30 owner 要求主页透出
+    const [member, firstVisit, achievements] = await Promise.all([
+      this.badgeService
+        .membership(uid)
+        .catch(() => ({ since: null, active: false })),
+      this.badgeService.firstVisit(user).catch(() => null),
+      this.badgeService
+        .publicEarned(uid)
+        .catch(() => ({ worn: [], earned: [], total: 0 })),
+    ]);
+    const memberInfo =
+      member.since && member.active
+        ? {
+            since: bjDay(member.since),
+            days:
+              Math.floor((now.getTime() - member.since.getTime()) / 86400000) +
+              1,
+          }
+        : null;
+    Object.assign(owner, {
+      member: memberInfo,
+      firstVisitAt: firstVisit ? bjDay(firstVisit) : null,
+    });
     const since = new Date(now.getTime() - HEATMAP_DAYS * 86400 * 1000);
     const sinceDay = bjDay(since);
 
@@ -358,6 +395,7 @@ export class PublicProfileService {
       heatmap,
       recent: recent.slice(0, RECENT_LIMIT),
       badges,
+      achievements,
     };
   }
 }
