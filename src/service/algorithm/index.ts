@@ -24,6 +24,7 @@ import {
 } from '../../common/algorithmClientJudge';
 import { InterviewQuestionIndexService } from '../interview/questionIndex';
 import { R } from '../../common/base.error.utils';
+import { PublicProfileService } from '../publicProfile';
 import {
   buildActivity,
   buildProblemLists,
@@ -44,6 +45,9 @@ let refsCache: { version: string; map: Map<string, InterviewRefs> } | null =
 @Provide()
 export class AlgorithmService {
   /** 内部/自测账号（与增长复盘同一份名单），不进刷题榜 */
+  @Inject()
+  publicProfileService: PublicProfileService;
+
   @Config('growthInternalUserIds')
   internalUserIds: string[];
 
@@ -580,10 +584,14 @@ export class AlgorithmService {
     const uMap = new Map(users.map(u => [u.phoneNumber, u]));
 
     // 测试 / 巡检账号不上榜，名次按剩下的真实用户重排
-    const ranked = rows
+    const kept = rows
       .filter(r => !isRankingExcluded(uMap.get(r.userId), this.internalUserIds))
-      .slice(0, 100)
-      .map((r, i) => {
+      .slice(0, 100);
+    // 公开个人主页地址：只给前 10 名（榜上展示的）里公开了主页的人
+    const slugs = await this.publicProfileService
+      .profileSlugs(kept.slice(0, 10).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map<string, string>());
+    const ranked = kept.map((r, i) => {
       const u = uMap.get(r.userId);
       const isMe = !!userId && r.userId === userId;
       return {
@@ -591,6 +599,7 @@ export class AlgorithmService {
         nickName: isMe ? u?.nickName || '我' : publicNickName(u?.nickName),
         avatar: u?.avatar || '',
         avatarSeed: avatarSeedOf(u),
+        slug: slugs.get(r.userId) || null,
         count: Number(r.cnt),
         isMe,
       };
