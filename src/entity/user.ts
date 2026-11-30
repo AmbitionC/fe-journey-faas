@@ -35,6 +35,9 @@ export class UserEntity extends BaseEntity {
   @Column({ comment: '作品档案一句话简介', length: 255, nullable: true })
   portfolioHeadline?: string;
 
+  @Column({ comment: '个人主页是否公开（/u/:slug，默认公开，可在设置里关掉）', default: true })
+  profilePublic?: boolean;
+
   toVO(): UserVO {
     const userVO = omit<UserEntity>(this, ['password']) as UserVO;
     return userVO;
