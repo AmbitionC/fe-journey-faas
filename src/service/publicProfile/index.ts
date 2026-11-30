@@ -14,6 +14,7 @@ import { CohortService } from '../cohort';
 import { R } from '../../common/base.error.utils';
 import { avatarSeedOf } from '../../common/avatar';
 import { isRankingExcluded, publicNickName } from '../../common/leaderboard';
+import { displayNickName } from '../../common/nickname';
 import {
   PROFILE_MODULE_LABEL,
   bjDay,
@@ -145,7 +146,7 @@ export class PublicProfileService {
 
     const owner = {
       slug,
-      nickName: isMe ? user.nickName || '我' : publicNickName(user.nickName),
+      nickName: isMe ? displayNickName(user) || '我' : publicNickName(user.nickName, user),
       avatar: user.avatar || '',
       avatarSeed: avatarSeedOf(user),
       joinedAt: joinedMonth(user.createTime),

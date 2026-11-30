@@ -15,6 +15,7 @@ import {
   isRankingExcluded,
   publicNickName,
 } from '../../common/leaderboard';
+import { displayNickName } from '../../common/nickname';
 import { Judge0ClientService } from './judge0Client';
 import {
   CLIENT_JUDGE_UNSUPPORTED_MESSAGE,
@@ -596,7 +597,7 @@ export class AlgorithmService {
       const isMe = !!userId && r.userId === userId;
       return {
         rank: i + 1,
-        nickName: isMe ? u?.nickName || '我' : publicNickName(u?.nickName),
+        nickName: isMe ? displayNickName(u) || '我' : publicNickName(u?.nickName, u),
         avatar: u?.avatar || '',
         avatarSeed: avatarSeedOf(u),
         slug: slugs.get(r.userId) || null,

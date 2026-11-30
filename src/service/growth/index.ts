@@ -16,6 +16,7 @@ import { findSku } from '../../mcp/billing';
 import { ArticleViewLogEntity } from '../../entity/articleViewLog';
 import { EntitlementService } from '../entitlement';
 import { BOT_UA, ReadingRow, readerKind, summarizeReading } from './readingQuota';
+import { isSystemNickName } from '../../common/nickname';
 
 /** 高价 SKU 的订单类型（order.type）；破冰 SKU = pdf + 书籍订单 */
 const HIGH_VALUE_ORDER_TYPES = ['member', 'consult'];
@@ -627,8 +628,8 @@ export class GrowthService {
     for (const r of rows) {
       dayMap[r.day] = (dayMap[r.day] || 0) + 1;
       minuteMap[r.minute] = (minuteMap[r.minute] || 0) + 1;
-      // 前端注册框昵称留空时自动生成「用户_HHMMSS」
-      if (/^用户_\d{6}$/.test(String(r.nickName || ''))) autoNickname += 1;
+      // 沿用系统默认昵称（旧「用户_HHMMSS」或 11/30 起的词库名）
+      if (isSystemNickName(r.nickName)) autoNickname += 1;
     }
     const byDay = Object.keys(dayMap)
       .sort()
