@@ -1141,10 +1141,12 @@ export class TreeholeStore {
       // 三级危机内容不允许公开，只能保持不公开
       if (p.action === 'approve' && row.risk === 'crisis3') return null;
       await this.q(
-        'UPDATE treehole_note SET status = ?, publish_at = IF(? = 1, NOW(), publish_at) WHERE id = ?',
+        // 模型不可用时放行的纸条，人工看过之后从队列里消掉
+        "UPDATE treehole_note SET status = ?, publish_at = IF(? = 1, NOW(), publish_at), risk_note = IF(? = 1 AND risk_note LIKE '模型不可用%', CONCAT('人工已看：', risk_note), risk_note) WHERE id = ?",
         [
           status,
           p.action === 'approve' && row.status === 'pending' ? 1 : 0,
+          p.action === 'approve' ? 1 : 0,
           p.id,
         ]
       );

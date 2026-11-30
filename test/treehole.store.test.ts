@@ -152,6 +152,7 @@ describe('树洞（真 MySQL）', function () {
     assert.ok(notices.some(n => n.kind === 'phrase' && n.text.includes('辛苦了')));
     assert.ok(notices.some(n => n.kind === 'react'));
     assert.strictEqual((await svc.home('1')).unread, notices.length);
+    assert.strictEqual((await svc.unread('1')).unread, notices.length);
     await svc.readNotices('1');
     assert.strictEqual((await svc.home('1')).unread, 0);
     // 自己给自己点不产生通知
@@ -248,6 +249,9 @@ describe('树洞（真 MySQL）', function () {
       assert.ok(held.help);
       const queue = await svc.adminQueue();
       assert.ok(queue.notes.some((n: any) => n.id === ok.id && String(n.riskNote).startsWith('模型不可用')));
+      // 人工看过之后从队列里消掉
+      await svc.adminReview({ targetType: 'note', id: ok.id, action: 'approve' });
+      assert.ok((await svc.adminQueue()).notes.every((n: any) => n.id !== ok.id));
       // Iris 也回不了：告诉前端可以稍后再试，不写库
       const iris = await svc.iris('3', ok.id);
       assert.strictEqual(iris.text, null);
@@ -287,6 +291,14 @@ describe('树洞（真 MySQL）', function () {
     const d = await svc.detail(noteId, '2', false);
     assert.strictEqual(d.iris?.text, a.text);
     assert.strictEqual(d.note.hasIris, true);
+  });
+
+  it('关键词命中但模型判断是口头夸张：照常公开，仍把求助卡片给作者看', async () => {
+    const r = await svc.createNote('6', { mood: 'annoyed', content: '面了五轮还要加面，我真的想死' });
+    assert.strictEqual(r.held, false);
+    assert.ok(r.help);
+    const plain = await svc.createNote('6', { mood: 'annoyed', content: '面了五轮还要加面，累' });
+    assert.strictEqual(plain.help, undefined);
   });
 
   it('重复提交（网络重试、连点）认作同一张，不占当天张数', async () => {

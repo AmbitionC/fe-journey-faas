@@ -148,18 +148,27 @@ export class TreeholeService {
     }
   }
 
-  /** 审核一段文字：联系方式直接拒（让用户改），其余给出处理结论。 */
+  /**
+   * 审核一段文字：联系方式直接拒（让用户改），其余给出处理结论。
+   * showHelp：命中了伤害自己的关键词，即使模型判断只是口头夸张、内容照常公开，
+   * 也把求助卡片拿给作者看一眼（多给一次没有坏处，漏掉一次代价很大）。
+   */
   private async moderate(
     kind: 'note' | 'comment',
     text: string,
     userId: string
-  ): Promise<Verdict> {
+  ): Promise<Verdict & { showHelp: boolean }> {
     if (hasContact(text))
       throw R.error('树洞里不能留联系方式和链接，去掉之后再发');
     const kw = crisisKeywordLevel(text);
     const { system, user } = buildModerationPrompt(kind, text);
     const raw = await this.callLlm(system, user, userId, true, 200, 7000);
-    return decide(kw, raw ? parseModeration(raw) : null, isBereavement(text));
+    const verdict = decide(
+      kw,
+      raw ? parseModeration(raw) : null,
+      isBereavement(text)
+    );
+    return { ...verdict, showHelp: !!verdict.crisis || kw >= 2 };
   }
 
   private alertFor(kind: string, v: Verdict, id: number, text: string): void {
@@ -374,7 +383,7 @@ export class TreeholeService {
       visibility,
       // 审核结论只告诉作者「公开了没有」，不给标签
       held: status === 'pending',
-      help: v.crisis ? HELP_CARD : undefined,
+      help: v.showHelp ? HELP_CARD : undefined,
     };
   }
 
@@ -437,7 +446,7 @@ export class TreeholeService {
     return {
       id,
       held: status === 'pending',
-      help: v.crisis ? HELP_CARD : undefined,
+      help: v.showHelp ? HELP_CARD : undefined,
     };
   }
 
@@ -703,7 +712,7 @@ export class TreeholeService {
     return {
       id,
       held: v.status === 'pending',
-      help: v.crisis ? HELP_CARD : undefined,
+      help: v.showHelp ? HELP_CARD : undefined,
     };
   }
 
@@ -747,6 +756,11 @@ export class TreeholeService {
   async notices(userId: string) {
     const store = await this.ready();
     return { items: await store.notices(userId) };
+  }
+
+  /** 只查未读数；不触发初始内容写入，页头调用要快 */
+  async unread(userId: string) {
+    return { unread: await this.store.unreadCount(userId) };
   }
 
   async readNotices(userId: string) {

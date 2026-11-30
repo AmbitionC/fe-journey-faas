@@ -73,6 +73,22 @@ export class TreeholeHTTPService {
     };
   }
 
+  /** 导航上的小圆点：只查未读数，全站页头都会调，保持最轻 */
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '树洞未读数',
+    functionName: 'treeholeUnread',
+    name: 'treeholeUnread',
+    path: '/treehole/unread',
+    method: 'get',
+  })
+  @NoAuth()
+  async unread() {
+    const info = await this.user();
+    if (!info?.userId) return { success: true, data: { unread: 0 } };
+    const data = await this.treeholeService.unread(String(info.userId));
+    return { success: true, data };
+  }
+
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '心情签到',
     functionName: 'treeholeCheckin',
