@@ -24,6 +24,91 @@ const HIGH_VALUE_ORDER_TYPES = ['member', 'consult'];
 const ORDER_REVENUE_CONDITION = "(o.status = 'paid' OR (o.type = 'pdf' AND o.status = 'self_reported'))";
 
 /**
+ * 项目实战在线试用的用量汇总。**同样是脱敏边界**：导出免登录，所以按人只出
+ * 名次和占比，不出任何用户标识；输入行里的 userId 只用来分组。
+ */
+export function summarizeTrialUsage(
+  rows: { userId?: string | null; event?: string; props?: any; day?: string }[]
+) {
+  const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const projects: Record<string, { project: string; runs: number; tokens: number; seconds: number; users: Set<string>; stopped: Record<string, number> }> = {};
+  const scenarios: Record<string, { scenario: string; runs: number; tokens: number }> = {};
+  const denied: Record<string, number> = {};
+  const perUser: Record<string, { runs: number; tokens: number; denied: number }> = {};
+  const perDay: Record<string, number> = {};
+  let runs = 0;
+  let tokens = 0;
+  for (const r of rows || []) {
+    const props = typeof r?.props === 'string' ? safeJson(r.props) : r?.props || {};
+    const uid = String(r?.userId ?? '');
+    const u = (perUser[uid] = perUser[uid] || { runs: 0, tokens: 0, denied: 0 });
+    const project = String(props.project || '(未知)').slice(0, 32);
+    if (r?.event === 'project_trial_denied') {
+      const key = `${project}:${String(props.reason || 'unknown').slice(0, 24)}`;
+      denied[key] = (denied[key] || 0) + 1;
+      u.denied += 1;
+      continue;
+    }
+    if (r?.event !== 'project_trial_run') continue;
+    const t = num(props.inputTokens) + num(props.outputTokens);
+    const p = (projects[project] = projects[project] || { project, runs: 0, tokens: 0, seconds: 0, users: new Set(), stopped: {} });
+    p.runs += 1;
+    p.tokens += t;
+    p.seconds += num(props.seconds);
+    p.users.add(uid);
+    const stopped = String(props.stopped || 'unknown').slice(0, 32);
+    p.stopped[stopped] = (p.stopped[stopped] || 0) + 1;
+    const sk = `${project}:${String(props.scenario || '(未知)').slice(0, 32)}`;
+    const sc = (scenarios[sk] = scenarios[sk] || { scenario: sk, runs: 0, tokens: 0 });
+    sc.runs += 1;
+    sc.tokens += t;
+    u.runs += 1;
+    u.tokens += t;
+    runs += 1;
+    tokens += t;
+    if (r.day) perDay[r.day] = (perDay[r.day] || 0) + t;
+  }
+  const users = Object.values(perUser);
+  const topUsers = users
+    .filter((u) => u.runs > 0 || u.denied > 0)
+    .sort((a, b) => b.tokens - a.tokens || b.denied - a.denied)
+    .slice(0, 5)
+    .map((u, i) => ({
+      rank: i + 1,
+      runs: u.runs,
+      tokens: u.tokens,
+      share: tokens ? Math.round((u.tokens / tokens) * 1000) / 10 : 0,
+      denied: u.denied,
+    }));
+  return {
+    runs,
+    tokens,
+    users: users.filter((u) => u.runs > 0).length,
+    byProject: Object.values(projects)
+      .sort((a, b) => b.tokens - a.tokens)
+      .map((p) => ({
+        project: p.project, runs: p.runs, tokens: p.tokens, users: p.users.size,
+        avgTokens: p.runs ? Math.round(p.tokens / p.runs) : 0,
+        avgSeconds: p.runs ? Math.round(p.seconds / p.runs) : 0,
+        stopped: p.stopped,
+      })),
+    byScenario: Object.values(scenarios).sort((a, b) => b.tokens - a.tokens),
+    denied,
+    topUsers,
+    peakDayTokens: Math.max(0, ...Object.values(perDay)),
+    byDay: perDay,
+  };
+}
+
+function safeJson(s: string): any {
+  try {
+    return JSON.parse(s) || {};
+  } catch {
+    return {};
+  }
+}
+
+/**
  * AI 用量按「谁在花」归类。**这是一道脱敏边界，不是格式化**：
  * ai_usage_log.userId 对真人就是手机号，而复盘导出是免登录（x-sync-secret）的，
  * 所以真人一侧只能出计数，**只有非手机号形态的系统标识可以原样列出**
@@ -693,6 +778,37 @@ export class GrowthService {
         })),
         bySubject,
         systemIds: systemIds.slice(0, 20),
+      };
+    } catch {
+      return { days, error: 'query_failed' };
+    }
+  }
+
+
+  /** 项目实战在线试用用量（按项目、场景、拒绝原因；按人只出名次与占比）。 */
+  async trialUsage(days = 7, exclude?: string[]) {
+    const since = new Date(Date.now() - days * 86400000);
+    const ex = this.excludedUserIds(exclude);
+    try {
+      const qb = this.eventLogModel
+        .createQueryBuilder('e')
+        .select(['e.userId', 'e.event', 'e.props', 'e.createTime'])
+        .where('e.event IN (:...events)', { events: ['project_trial_run', 'project_trial_denied'] })
+        .andWhere('e.createTime >= :since', { since })
+        .orderBy('e.id', 'DESC')
+        .take(5000);
+      if (ex.length) qb.andWhere('(e.userId IS NULL OR e.userId NOT IN (:...ex))', { ex });
+      const rows = await qb.getMany();
+      return {
+        days,
+        truncated: rows.length >= 5000,
+        ...summarizeTrialUsage(
+          rows.map((r) => ({
+            userId: r.userId, event: r.event, props: r.props,
+            // 按北京时间归日，和每日上限的口径一致
+            day: new Date(new Date(r.createTime).getTime() + 8 * 3600000).toISOString().slice(0, 10),
+          }))
+        ),
       };
     } catch {
       return { days, error: 'query_failed' };
