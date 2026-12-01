@@ -114,8 +114,8 @@ def _limits(cpu_sec, mem_bytes, nproc, fsize):
             os.setgroups([])
             os.setgid(NOBODY)
             os.setuid(NOBODY)
-        # nobody 之下 NPROC 才有意义（按用户计数）；root 不受它限制
-        resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
+            # NPROC 按用户计数：只有切到专用的 nobody 才设，普通用户（本地 / CI 单测）名下本来就有一堆进程
+            resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
     return apply
 
 
