@@ -144,6 +144,17 @@ export interface AdminStats {
 export class TreeholeStore {
   private schemaReady: Promise<void> | null = null;
 
+  /** 每条通知同时转给全站消息中心（铃铛）；由 TreeholeService 挂上，单测里不挂 */
+  onNotify:
+    | ((
+        userId: string,
+        kind: string,
+        noteId: number,
+        text: string,
+        excerpt: string
+      ) => Promise<void>)
+    | null = null;
+
   constructor(private q: QueryFn) {}
 
   ensureSchema(): Promise<void> {
@@ -1094,6 +1105,15 @@ export class TreeholeStore {
       await this.q(
         'INSERT INTO treehole_notice (user_id, kind, note_id, text) VALUES (?, ?, ?, ?)',
         [userId, kind, noteId, text.slice(0, 200)]
+      );
+    }
+    if (this.onNotify) {
+      const note = (await this.q(
+        'SELECT LEFT(content, 120) AS c FROM treehole_note WHERE id = ?',
+        [noteId]
+      ).catch(() => [])) as any[];
+      await this.onNotify(userId, kind, noteId, text, note[0]?.c || '').catch(
+        () => undefined
       );
     }
   }

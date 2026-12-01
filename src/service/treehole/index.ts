@@ -39,9 +39,12 @@ import {
 } from './rules';
 import { SEED_NOTES } from './seedData';
 import { TreeholeStore } from './store';
+import { NoticeService } from '../notice';
 
 /** 存储层与「初始内容是否已补齐」按进程共用（函数实例冷启动后只查一次）。 */
 let sharedStore: TreeholeStore | null = null;
+/** 换了数据源（单测里每组一个临时库）就重建，免得拿着别的连接 */
+let sharedQuery: unknown = null;
 let seeded: Promise<void> | null = null;
 
 const FEELS = ['lighter', 'same', 'stuck'];
@@ -98,11 +101,20 @@ export class TreeholeService {
     text
   ) => sendAlertMail(process.env, subject, text);
 
+  @Inject()
+  noticeService: NoticeService;
+
   get store(): TreeholeStore {
-    if (!sharedStore) {
-      const ds = this.dataSourceManager.getDataSource('default');
+    const ds = this.dataSourceManager.getDataSource('default');
+    if (!sharedStore || sharedQuery !== ds.query) {
+      sharedQuery = ds.query;
+      seeded = null;
       sharedStore = new TreeholeStore((sql, params) => ds.query(sql, params));
     }
+    // 树洞的回应同时进全站消息中心（铃铛），仍然匿名
+    if (this.noticeService)
+      sharedStore.onNotify = (u, kind, noteId, text, excerpt) =>
+        this.noticeService.pushTreehole(u, kind, noteId, text, excerpt);
     return sharedStore;
   }
 
@@ -783,6 +795,7 @@ export class TreeholeService {
   async readNotices(userId: string) {
     const store = await this.ready();
     await store.markRead(userId);
+    await this.noticeService?.markTreeholeRead(userId);
     return { ok: true };
   }
 

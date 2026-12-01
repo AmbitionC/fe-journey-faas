@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { RedisService } from '@midwayjs/redis';
 import { UserEntity } from '../../entity/user';
 import { EntitlementService } from '../entitlement';
+import { NoticeService } from '../notice';
 import { R } from '../../common/base.error.utils';
 import { isRankingExcluded } from '../../common/leaderboard';
 import { bjDay } from '../../common/publicProfile';
@@ -58,6 +59,9 @@ export class BadgeService {
 
   @Inject()
   redisService: RedisService;
+
+  @Inject()
+  noticeService: NoticeService;
 
   private schemaReady: Promise<void> | null = null;
 
@@ -481,10 +485,19 @@ export class BadgeService {
       ]);
       const add = newlyEarned(m, new Set(rows.map(r => r.badgeId)));
       for (const def of add) {
-        await this.q(
+        const r: any = await this.q(
           'INSERT IGNORE INTO user_badge (user_id, badge_id) VALUES (?, ?)',
           [userId, def.id]
         );
+        // 真新发的才进消息中心（并发重复调用时唯一键会让第二次 affectedRows=0）
+        if (Number(r?.affectedRows ?? 1) > 0)
+          await this.noticeService?.push({
+            userId,
+            kind: 'badge',
+            groupKey: 'badge:new',
+            text: def.name,
+            link: '/profile?tab=badges',
+          });
       }
     }
     const rows = await this.owned(userId);
