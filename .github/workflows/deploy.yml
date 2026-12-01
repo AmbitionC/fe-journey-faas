@@ -344,7 +344,7 @@ jobs:
           done
 
       # 校招树洞：表是首次请求时自动建的、初始纸条也是那时写入，所以发布后要真打一次线上，
-      # 确认未登录能看到首页信息（六个状态和各自的引导问题）、按状态能看到同一步的 6 张预览、
+      # 确认未登录能看到首页信息（六个状态和各自的引导问题）、按状态看时同一步的纸条排在最前、
       # 写接口对未登录返回 401、网页来源的跨域头齐全。
       # 首页返回的字段变了（比如增减状态）要同步改这里，不然每次发版这一步都会红。
       - name: Smoke test treehole
@@ -381,8 +381,10 @@ jobs:
             };
             preview('feed', feed);
             preview('stage feed', stage);
-            if (stage.data.tab !== 'stage' || stage.data.items.some(item => item.mood !== 'apply'))
-              throw new Error('treehole stage feed is not same-stage first: ' + stage.data.items.map(item => item.mood).join(','));
+            // 同一步的排最前：这一步有几张就查前几张（线上这一步的纸条可能不满一屏）
+            const same = Math.min(6, stage.data.sameCount || 0);
+            if (stage.data.tab !== 'stage' || same < 1 || stage.data.items.slice(0, same).some(item => item.mood !== 'apply'))
+              throw new Error('treehole stage feed is not same-stage first: ' + JSON.stringify({ same: stage.data.sameCount, moods: stage.data.items.map(item => item.mood) }));
             console.log('treehole ok: wall total', feed.data.total, 'same stage', stage.data.sameCount);
           "
           write_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
