@@ -503,7 +503,9 @@ describe('树洞（真 MySQL）', function () {
     assert.strictEqual(mine.tab, 'stage');
     assert.strictEqual(mine.basis?.mood, 'apply');
     const top = mine.items.filter(i => i.why !== 'unanswered').slice(0, 3);
-    assert.ok(top.length === 3 && top.every(i => i.mood === 'apply' && i.why === 'same'));
+    // 同一步的纸条上：同方向、有转机这些更具体的原因优先，没有才是「和你一样」
+    assert.ok(top.length === 3 && top.every(i => i.mood === 'apply' && ['same', 'field', 'turn'].includes(i.why as string)));
+    assert.ok(mine.items.some(i => i.mood === 'apply' && i.why === 'same'));
     assert.ok(mine.items.every(i => !i.mine));
     // 最近一次写完的感受说了算：纸条上那次「轻了一点」是三小时前，刚撕掉的那张说「还是堵着」
     await q('UPDATE treehole_note SET created_at = DATE_SUB(NOW(), INTERVAL 3 HOUR) WHERE id = ?', [noteId]);

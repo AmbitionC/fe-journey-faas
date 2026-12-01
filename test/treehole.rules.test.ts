@@ -243,6 +243,25 @@ describe('树洞按状态推荐', () => {
     assert.strictEqual(out.find(x => x.row.id === 4)!.why, undefined);
   });
 
+  it('同一步的纸条上有更具体的原因就说那个，「和你一样」只在没别的可说时出现', () => {
+    const out = recommendFeed(
+      [
+        row(1, 'apply', { isSeed: false, responses: 0, ageHours: 2 }),
+        row(2, 'apply', { field: '后端', ageHours: 5 }),
+        row(3, 'apply', { ageHours: 9 }),
+      ],
+      { mood: 'apply', field: '后端' }
+    );
+    assert.deepStrictEqual(
+      out.map(x => [x.row.id, x.why]),
+      [
+        [1, 'unanswered'],
+        [2, 'field'],
+        [3, 'same'],
+      ]
+    );
+  });
+
   it('没选状态时：同方向的排前面，没人回应的真实纸条顶在最前', () => {
     const out = recommendFeed(
       [

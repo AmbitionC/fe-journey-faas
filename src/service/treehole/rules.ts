@@ -669,6 +669,7 @@ export function recommendScore(
 ): { score: number; why?: RecWhy } {
   let score = rankScore(n);
   let why: RecWhy | undefined;
+  let same = false;
   const set = (w: RecWhy) => {
     if (!why) why = w;
   };
@@ -677,13 +678,12 @@ export function recommendScore(
     // 自己写状态的人各有各的处境，不算「同一步」
     if (n.mood === s.mood && s.mood !== 'custom') {
       score += 10000;
-      set('same');
+      same = true;
     } else if (kinMood(n.mood, s.mood)) score += 48;
   }
   if (s.stuck && n.moved) {
     score += 96;
-    // 标题已经说了「和你一样」，这里说更有用的那个原因
-    why = 'turn';
+    set('turn');
   }
   if (s.field && n.field && n.field === s.field) {
     score += 60;
@@ -695,7 +695,8 @@ export function recommendScore(
     set('unanswered');
   }
   if (n.reacted) score -= 120;
-  return { score, why };
+  // 「和你一样」垫底：标题已经说了是同一步的，纸条上有更有用的原因就说那个
+  return { score, why: why || (same ? 'same' : undefined) };
 }
 
 export function recommendFeed<T extends RecInput>(
