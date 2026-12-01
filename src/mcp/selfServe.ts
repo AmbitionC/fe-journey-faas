@@ -47,7 +47,8 @@ import { isProduct, payReturnUrl, siteOf } from './sites';
  * 两条路都只调 fulfill（幂等），handled_by 记 `alipay:<支付宝交易号>` 或管理员标识，后台据此区分渠道。
  */
 
-const PAY_QR = 'https://www.agent-journey.cn/payment.png';
+// 收款码放在 Invest 站：agent-journey.cn 备案期间暂停解析
+const PAY_QR = 'https://invest-journey.cn/payment.png';
 /** 微信收款码（2026-11-04 关、12-01 临时重开）；环境变量 WECHAT_QR_ENABLED=0 可关。 */
 export const wechatQrEnabled = () => process.env.WECHAT_QR_ENABLED !== '0';
 /** 用户点「我已支付」即发放（不等人工核对）。只在支付宝不可用的临时期打开。 */
