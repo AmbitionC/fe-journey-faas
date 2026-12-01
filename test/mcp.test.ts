@@ -9,6 +9,13 @@ import { McpStore, extractKey, hashKey, generateKey, beijingYmd, ApiKeyRow } fro
 import { PRODUCT_TOOLS, phasePrice, findSku } from '../src/mcp/billing';
 import { resetSocialProofCache } from '../src/mcp/selfServe';
 
+// 这组用例验证支付宝正常收款时的行为；2026-12-01 起线上默认是「支付宝暂停 + 微信扫码自报即发」，
+// 那套行为见 mcp.payFallback.test.ts。
+const PAY_ENV = ['ALIPAY_PAUSED', 'WECHAT_QR_ENABLED', 'WECHAT_TRUST_REPORT'];
+before(() => PAY_ENV.forEach(k => (process.env[k] = '0')));
+after(() => PAY_ENV.forEach(k => delete process.env[k]));
+
+
 const call = (name: string, args: any = {}, id: any = 1) => ({
   jsonrpc: '2.0',
   id,
