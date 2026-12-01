@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { BillingStore, findSku, findSellableSku, effectiveTier, toolCost, SKUS, phasePrice, currentPhase, PAY_TEST_SKU, TRIAL_POINTS, TRIAL_DAYS, MEMBER_MONTHLY_POINTS } from '../src/mcp/billing';
+import { BillingStore, internalUserIds, notInternal, findSku, findSellableSku, effectiveTier, toolCost, SKUS, phasePrice, currentPhase, PAY_TEST_SKU, TRIAL_POINTS, TRIAL_DAYS, MEMBER_MONTHLY_POINTS } from '../src/mcp/billing';
 import { McpStore } from '../src/mcp/store';
 
 /**
@@ -278,6 +278,28 @@ describe('MCP 计费（真 MySQL）', function () {
     assert.strictEqual(back!.points, 100 + MEMBER_MONTHLY_POINTS);
   });
 
+  it('内部账号（GROWTH_INTERNAL_USER_IDS）的订单与账户不进经营看板', async () => {
+    const b = new BillingStore(q);
+    const prev = process.env.GROWTH_INTERNAL_USER_IDS;
+    process.env.GROWTH_INTERNAL_USER_IDS = ' 13900007777 , ';
+    try {
+      // 临时库没有 user 表：只用环境变量那份，不报错
+      assert.deepStrictEqual(await internalUserIds(q), ['13900007777']);
+      const before = await b.stats(30);
+      const plan = findSku('member_month')!;
+      const o = await b.createOrder('13900007777', plan, phasePrice(plan, 'half'));
+      assert.strictEqual(await b.fulfill(o.order_no, 'alipay:T'), 'ok');
+      const after = await b.stats(30);
+      assert.strictEqual(after.revenue.windowOrders, before.revenue.windowOrders);
+      assert.strictEqual(after.revenue.monthCents, before.revenue.monthCents);
+      assert.strictEqual(after.users.total, before.users.total);
+      assert.strictEqual(after.users.paying, before.users.paying);
+    } finally {
+      if (prev === undefined) delete process.env.GROWTH_INTERNAL_USER_IDS;
+      else process.env.GROWTH_INTERNAL_USER_IDS = prev;
+    }
+  });
+
   it('支付宝测试单：不在售、发货不加点不记流水、不计入营收', async () => {
     const b = new BillingStore(q);
     assert.strictEqual(findSellableSku('pay_test'), undefined);
@@ -357,5 +379,15 @@ describe('MCP 计价表', () => {
     assert.strictEqual(toolCost('macro_series'), 5);
     assert.strictEqual(toolCost('methodology_get'), 0);
     assert.strictEqual(toolCost('unknown_tool'), 1);
+  });
+});
+
+describe('内部账号过滤片段', () => {
+  it('名单为空不加条件；非空按列生成 NOT IN 占位', () => {
+    assert.deepStrictEqual(notInternal('m.user_id', []), { sql: '', params: [] });
+    assert.deepStrictEqual(notInternal('m.user_id', ['a', 'b']), {
+      sql: ' AND m.user_id NOT IN (?,?)',
+      params: ['a', 'b'],
+    });
   });
 });

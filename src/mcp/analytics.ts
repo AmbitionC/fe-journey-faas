@@ -5,7 +5,7 @@ import {
   entryFromProps,
   type OrderEntry,
 } from './attribution';
-import { findSku } from './billing';
+import { findSku, internalUserIds, notInternal } from './billing';
 import { paidUsage } from './paidUsage';
 
 /**
@@ -756,14 +756,15 @@ export class Analytics {
    * 外加按「站内入口」「首触来源」两个维度的汇总。管理后台「漏斗与留存 › 付费来源」。
    */
   async paidEntries(d: number) {
+    const ni = notInternal('p.user_id', await internalUserIds(this.q));
     const rows = await this.q(
       'SELECT p.created_at paid_at, p.user_id, p.props paid, c.props created FROM mcp_event p ' +
         "LEFT JOIN mcp_event c ON c.event = 'order_created' AND c.id = (SELECT MIN(c2.id) FROM mcp_event c2 " +
         "WHERE c2.event = 'order_created' AND JSON_UNQUOTE(JSON_EXTRACT(c2.props, '$.orderNo')) = JSON_UNQUOTE(JSON_EXTRACT(p.props, '$.orderNo'))) " +
         "WHERE p.event = 'order_paid' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.props, '$.sku')), '') <> 'pay_test' " +
         "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.props, '$.orderNo')), '') NOT IN (SELECT order_no FROM mcp_order WHERE status = 'test') " +
-        'AND p.created_at >= DATE_SUB(NOW(), INTERVAL ? DAY) ORDER BY p.id DESC LIMIT 200',
-      [d]
+        `AND p.created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)${ni.sql} ORDER BY p.id DESC LIMIT 200`,
+      [d, ...ni.params]
     );
     const parse = (v: any) => {
       try {
@@ -815,6 +816,8 @@ export class Analytics {
 
   /** 付款：按渠道看下单 → 拿到付款链接 → 自报 → 到账。 */
   async payments(d: number) {
+    // 内部账号（owner 自己、管理员）下的单整条链路都不算
+    const ni = notInternal('user_id', await internalUserIds(this.q));
     const rows = await this.q(
       "SELECT event, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.channel')), '-') channel, COUNT(*) n, " +
         "COUNT(DISTINCT user_id) users, SUM(COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(props, '$.amountCents')) AS SIGNED), 0)) cents FROM mcp_event " +
@@ -822,8 +825,8 @@ export class Analytics {
         "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.sku')), '') <> 'pay_test' " +
         // 标成内部测试单的订单（mcp_order.status = 'test'）整条链路的事件都不算
         "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.orderNo')), '') NOT IN (SELECT order_no FROM mcp_order WHERE status = 'test') " +
-        'AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY) GROUP BY event, channel',
-      [d]
+        `AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)${ni.sql} GROUP BY event, channel`,
+      [d, ...ni.params]
     );
     return (rows || []).map((r: any) => ({
       event: r.event,
