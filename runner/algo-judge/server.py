@@ -343,6 +343,8 @@ def judge(payload):
             r = run_limited(run_argv, work, stdin_path, cpu_ms=tl, wall_sec=wall,
                             mem_bytes=mem, nproc=nproc, env=run_env)
             err = case_error(r, language, tl)
+            if err:
+                err = err.replace(work + '/', '').replace(work, '.')
             actual = normalize_output(r['stdout'])
             passed = err is None and actual == normalize_output(expected)
             results.append({

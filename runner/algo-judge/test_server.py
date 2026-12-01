@@ -132,6 +132,7 @@ class JudgeTest(unittest.TestCase):
         body = judge('python', 'raise ValueError("boom")')
         self.assertEqual(len(body['results']), 1)
         self.assertIn('boom', body['results'][0]['error'])
+        self.assertNotIn('/tmp/judge-', body['results'][0]['error'])
 
     def test_infinite_loop_times_out(self):
         t = time.monotonic()
