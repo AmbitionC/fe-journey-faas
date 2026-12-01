@@ -95,10 +95,15 @@ export class TreeholeHTTPService {
     method: 'post',
   })
   @NoAuth()
-  async checkin(@Body(ALL) body: { mood?: string }) {
+  async checkin(@Body(ALL) body: { mood?: string; text?: string }) {
     const { userId } = await this.mustUser();
-    const data = await this.treeholeService.checkin(userId, body?.mood);
-    this.track(userId, 'treehole_checkin', { mood: body?.mood });
+    const data = await this.treeholeService.checkin(
+      userId,
+      body?.mood,
+      body?.text
+    );
+    // 自己写的状态只报「是自己写的」，不报写了什么
+    this.track(userId, 'treehole_checkin', { mood: data.mood });
     return { success: true, data };
   }
 
@@ -113,12 +118,14 @@ export class TreeholeHTTPService {
   async feed(
     @Query('tab') tab: string,
     @Query('mood') mood: string,
+    @Query('moodText') moodText: string,
     @Query('offset') offset: string
   ) {
     const info = await this.user();
     const data = await this.treeholeService.feed({
       tab,
       mood,
+      moodText,
       offset: Number(offset) || 0,
       userId: info?.userId ? String(info.userId) : undefined,
     });

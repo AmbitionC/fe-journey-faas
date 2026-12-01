@@ -1,8 +1,8 @@
 import * as assert from 'assert';
 import {
   LIMITS,
+  CUSTOM_MOOD_MAX,
   MOODS,
-  QUESTIONS,
   REACTIONS,
   aliasFor,
   buildIrisPrompt,
@@ -13,11 +13,12 @@ import {
   fieldOf,
   hasContact,
   isBereavement,
-  isNight,
   kinMood,
   maskCompanies,
+  moodLabel,
+  normalizeMood,
   parseModeration,
-  questionOfDay,
+  promptOfDay,
   rankFeed,
   reactionsFor,
   recommendFeed,
@@ -26,11 +27,56 @@ import {
 import { SEED_NOTES, casual } from '../src/service/treehole/seedData';
 
 describe('树洞规则', () => {
-  it('回应跟着心情换：好消息只有恭喜和蹭蹭，发泄类把帮你骂排第一', () => {
-    assert.deepStrictEqual(reactionsFor('good'), ['congrats', 'rub']);
-    assert.strictEqual(reactionsFor('fail')[0], 'curse');
-    assert.strictEqual(reactionsFor('sleepless')[0], 'hug');
-    assert.ok(!reactionsFor('fail').includes('congrats'));
+  it('状态是秋招的五步，外加一个自己写的口子；每一步都带几句引导的问题', () => {
+    assert.deepStrictEqual(
+      MOODS.map(m => m.id),
+      ['prep', 'apply', 'interview', 'result', 'offer', 'custom']
+    );
+    for (const m of MOODS) {
+      assert.ok(m.label && m.hint, m.id);
+      assert.ok(m.prompts.length >= 3, m.id);
+      for (const p of m.prompts) assert.ok(/？$/.test(p) && p.length <= 30, p);
+    }
+    assert.strictEqual(moodLabel('result'), '面完等结果');
+    assert.strictEqual(moodLabel('custom', '转行第 3 个月'), '转行第 3 个月');
+    assert.strictEqual(moodLabel('custom'), '自己写的状态');
+  });
+
+  it('认状态：自己写的要带字、限长；改版前的心情换成现在的状态', () => {
+    assert.deepStrictEqual(normalizeMood('interview'), { mood: 'interview', text: null });
+    // 选了现成的状态，多带的字不要
+    assert.deepStrictEqual(normalizeMood('offer', '随便写的'), { mood: 'offer', text: null });
+    assert.deepStrictEqual(normalizeMood('custom', '  考研 和 秋招  一起 '), { mood: 'custom', text: '考研 和 秋招 一起' });
+    assert.strictEqual(normalizeMood('custom', '   '), null);
+    assert.strictEqual(normalizeMood('custom'), null);
+    assert.strictEqual(normalizeMood('custom', '字'.repeat(40))!.text!.length, CUSTOM_MOOD_MAX);
+    assert.strictEqual(normalizeMood('nope'), null);
+    assert.strictEqual(normalizeMood(undefined), null);
+    for (const old of ['fail', 'pool', 'ghost']) assert.deepStrictEqual(normalizeMood(old), { mood: 'result', text: null });
+    assert.deepStrictEqual(normalizeMood('annoyed'), { mood: 'custom', text: '就是烦' });
+    assert.deepStrictEqual(normalizeMood('good'), { mood: 'custom', text: '有好消息' });
+    assert.deepStrictEqual(normalizeMood('sleepless', '别的'), { mood: 'custom', text: '睡不着' });
+  });
+
+  it('引导的问题按北京日期每天换一句，点「换一个」往后轮，轮完回到第一句', () => {
+    const d = new Date('2026-12-01T16:30:00Z'); // 北京 12/02 00:30
+    const list = MOODS.find(m => m.id === 'result')!.prompts;
+    const today = promptOfDay('result', d);
+    assert.ok(list.includes(today));
+    assert.notStrictEqual(promptOfDay('result', new Date('2026-12-01T15:30:00Z')), today);
+    assert.strictEqual(promptOfDay('result', new Date(d.getTime() + 86400000)), promptOfDay('result', d, 1));
+    assert.strictEqual(promptOfDay('result', d, list.length), today);
+    assert.strictEqual(promptOfDay('nope', d), '');
+  });
+
+  it('回应跟着状态换：等开奖的有恭喜也有抱抱，多半来骂的把帮你骂排第一，还没面的把撑住排第一', () => {
+    assert.deepStrictEqual(reactionsFor('offer'), ['hug', 'same', 'congrats', 'rub']);
+    assert.strictEqual(reactionsFor('result')[0], 'curse');
+    assert.strictEqual(reactionsFor('apply')[0], 'curse');
+    assert.strictEqual(reactionsFor('prep')[0], 'hold');
+    assert.strictEqual(reactionsFor('interview')[0], 'hold');
+    assert.strictEqual(reactionsFor('custom')[0], 'hug');
+    assert.ok(!reactionsFor('result').includes('congrats'));
     for (const m of MOODS) for (const t of reactionsFor(m.id)) assert.ok(REACTIONS[t].phrases.length >= 3);
   });
 
@@ -86,14 +132,6 @@ describe('树洞规则', () => {
     assert.strictEqual(parseModeration('{"risk":"whatever"}'), null);
   });
 
-  it('今晚一问按北京日期轮转，两周一轮', () => {
-    const d = new Date('2026-12-01T16:30:00Z'); // 北京 12/02 00:30
-    const q = questionOfDay(d);
-    assert.ok(QUESTIONS.some(x => x.id === q.id));
-    assert.notStrictEqual(questionOfDay(new Date('2026-12-01T15:30:00Z')).id, q.id);
-    assert.strictEqual(questionOfDay(new Date(d.getTime() + 14 * 86400000)).id, q.id);
-  });
-
   it('排序：还没人接住的真实纸条顶在前面，初始内容靠后', () => {
     const rows = [
       { id: 1, ageHours: 1, responses: 0, isSeed: true },
@@ -118,12 +156,15 @@ describe('树洞规则', () => {
     assert.strictEqual(cleanTag(''), null);
   });
 
-  it('Iris 提示词：不要建议的模式里明确禁止给建议', () => {
-    const quiet = buildIrisPrompt({ mood: 'fail', replyMode: 'quiet', content: '挂了' });
+  it('Iris 提示词：不要建议的模式里明确禁止给建议；带上对方的状态，自己写的用原话', () => {
+    const quiet = buildIrisPrompt({ mood: 'result', replyMode: 'quiet', content: '挂了' });
     assert.ok(quiet.system.includes('不要给建议'));
+    assert.ok(quiet.user.includes('对方现在的状态：面完等结果'));
     const advice = buildIrisPrompt({ mood: 'offer', replyMode: 'advice', content: '怎么选' });
     assert.ok(advice.system.includes('只给一条'));
-    assert.ok(buildIrisPrompt({ mood: 'good', replyMode: 'hug', content: '上岸了' }).system.includes('好消息'));
+    assert.ok(advice.system.includes('好消息'));
+    const custom = buildIrisPrompt({ mood: 'custom', moodText: '考研秋招一起', replyMode: 'hug', content: '两头都顾不上' });
+    assert.ok(custom.user.includes('对方现在的状态：考研秋招一起'));
   });
 });
 
@@ -151,23 +192,18 @@ describe('树洞按状态推荐', () => {
     assert.strictEqual(fieldOf(null), undefined);
   });
 
-  it('深夜按北京时间算', () => {
-    assert.ok(isNight(new Date('2026-12-01T16:30:00Z')));
-    assert.ok(isNight(new Date('2026-12-01T20:00:00Z')));
-    assert.ok(!isNight(new Date('2026-12-01T06:00:00Z')));
+  it('相邻的两步互为近邻，自己和自己不算，自己写的谁也不挨着', () => {
+    assert.ok(kinMood('interview', 'result'));
+    assert.ok(kinMood('apply', 'prep'));
+    assert.ok(!kinMood('result', 'result'));
+    assert.ok(!kinMood('prep', 'offer'));
+    assert.ok(!kinMood('custom', 'result'));
   });
 
-  it('处境相近的心情互为近邻，自己和自己不算', () => {
-    assert.ok(kinMood('fail', 'pool'));
-    assert.ok(kinMood('sleepless', 'annoyed'));
-    assert.ok(!kinMood('fail', 'fail'));
-    assert.ok(!kinMood('fail', 'offer'));
-  });
-
-  it('同一种心情排最前并说明原因，近邻其次，别人的好消息往后放', () => {
+  it('同一步排最前并说明原因（再老也在前面），相邻的一步其次，隔得远的往后', () => {
     const out = recommendFeed(
-      [row(1, 'good'), row(2, 'offer'), row(3, 'ghost'), row(4, 'pool')],
-      { mood: 'pool' }
+      [row(1, 'prep'), row(2, 'offer'), row(3, 'interview'), row(4, 'result', { ageHours: 24 * 40 })],
+      { mood: 'result' }
     );
     assert.deepStrictEqual(
       out.map(x => x.row.id),
@@ -177,27 +213,27 @@ describe('树洞按状态推荐', () => {
     assert.strictEqual(out[1].why, undefined);
   });
 
-  it('「被比下去了」的人，别人的好消息放得更后；自己有好消息时先看好消息', () => {
-    const rows = [row(1, 'good'), row(2, 'offer', { ageHours: 60 })];
+  it('自己写状态的人：别人自己写的不算「和你一样」，按新旧排', () => {
+    const out = recommendFeed(
+      [row(1, 'custom', { ageHours: 30 }), row(2, 'apply')],
+      { mood: 'custom' }
+    );
     assert.deepStrictEqual(
-      recommendFeed(rows, { mood: 'compare' }).map(x => x.row.id),
+      out.map(x => x.row.id),
       [2, 1]
     );
-    assert.deepStrictEqual(
-      recommendFeed(rows, { mood: 'good' }).map(x => x.row.id),
-      [1, 2]
-    );
+    assert.ok(out.every(x => x.why === undefined));
   });
 
   it('还堵着的人，先看到后来有转机的；回应过的往后放，自己的放最后', () => {
     const out = recommendFeed(
       [
-        row(1, 'annoyed'),
-        row(2, 'annoyed', { moved: true, ageHours: 40 }),
-        row(3, 'fail', { reacted: true }),
-        row(4, 'fail', { mine: true, ageHours: 1 }),
+        row(1, 'prep'),
+        row(2, 'result', { moved: true, ageHours: 40 }),
+        row(3, 'result', { reacted: true }),
+        row(4, 'result', { mine: true, ageHours: 1 }),
       ],
-      { mood: 'fail', stuck: true }
+      { mood: 'result', stuck: true }
     );
     assert.deepStrictEqual(
       out.map(x => x.row.id),
@@ -207,12 +243,12 @@ describe('树洞按状态推荐', () => {
     assert.strictEqual(out.find(x => x.row.id === 4)!.why, undefined);
   });
 
-  it('同方向的排前面；没人回应的真实纸条仍然顶在最前', () => {
+  it('没选状态时：同方向的排前面，没人回应的真实纸条顶在最前', () => {
     const out = recommendFeed(
       [
-        row(1, 'pool', { field: '后端' }),
+        row(1, 'result', { field: '后端' }),
         row(2, 'offer', { field: '后端', ageHours: 20 }),
-        row(3, 'annoyed', { isSeed: false, responses: 0, ageHours: 50 }),
+        row(3, 'prep', { isSeed: false, responses: 0, ageHours: 50 }),
         row(4, 'offer', { field: '算法', ageHours: 20 }),
       ],
       { field: '后端' }
@@ -223,15 +259,6 @@ describe('树洞按状态推荐', () => {
     );
     assert.strictEqual(out[0].why, 'unanswered');
     assert.strictEqual(out[1].why, 'field');
-  });
-
-  it('没有状态的深夜，把睡不着的排前面', () => {
-    const out = recommendFeed(
-      [row(1, 'fail'), row(2, 'sleepless', { ageHours: 30 })],
-      { night: true }
-    );
-    assert.strictEqual(out[0].row.id, 2);
-    assert.strictEqual(out[0].why, 'night');
   });
 });
 
@@ -247,6 +274,21 @@ describe('树洞初始内容', () => {
     }
   });
 
+
+  it('状态都是现在的五步；自己写的带着那几个字，其余不带', () => {
+    for (const s of SEED_NOTES) {
+      assert.ok(MOODS.some(m => m.id === s.mood), `${s.key} 的状态 ${s.mood} 不存在`);
+      if (s.mood === 'custom') {
+        assert.ok(s.moodText && Array.from(s.moodText).length <= CUSTOM_MOOD_MAX, `${s.key} 没写状态或太长`);
+        assert.deepStrictEqual(normalizeMood('custom', s.moodText), { mood: 'custom', text: s.moodText });
+      } else assert.strictEqual(s.moodText, undefined, s.key);
+    }
+  });
+
+  it('写得具体：绝大多数纸条里有数字（第几面、等了几天、投了几份）', () => {
+    const concrete = SEED_NOTES.filter(s => /[0-9一二三四五六七八九十两]/.test(s.content)).length;
+    assert.ok(concrete / SEED_NOTES.length > 0.9, `${concrete}/${SEED_NOTES.length}`);
+  });
 
   it('key 唯一，数量在一百张左右', () => {
     const keys = new Set(SEED_NOTES.map(s => s.key));
@@ -273,7 +315,6 @@ describe('树洞初始内容', () => {
       if (s.mode === 'quiet') assert.strictEqual((s.comments || []).length, 0, `${s.key} 关了评论却带评论`);
       const max = s.mode === 'advice' ? LIMITS.commentAdviceMax : LIMITS.commentHugMax;
       for (const c of s.comments || []) assert.ok(c.text.length <= max, `${s.key} 评论超长`);
-      if (s.q) assert.ok(QUESTIONS.some(q => q.id === s.q), `${s.key} 的问题不存在`);
     }
   });
 
@@ -284,7 +325,7 @@ describe('树洞初始内容', () => {
     assert.ok(future.length >= 30);
     assert.ok(future[future.length - 1] >= 25);
     for (let i = 1; i < future.length; i++) assert.ok(future[i] - future[i - 1] <= 1.2, `第 ${future[i]} 天前断更`);
-    // 每个问题在上线时至少有两个回答
-    for (const q of QUESTIONS) assert.ok(past.filter(s => s.q === q.id).length >= 2, q.id);
+    // 上线时每一步都有八张以上，选了哪一步都不会看空
+    for (const m of MOODS.filter(x => x.id !== 'custom')) assert.ok(past.filter(s => s.mood === m.id).length >= 8, m.id);
   });
 });
