@@ -1,4 +1,5 @@
-import { Provide, Inject } from '@midwayjs/core';
+import { createHash } from 'crypto';
+import { Provide, Inject, Config } from '@midwayjs/core';
 import { TypeORMDataSourceManager } from '@midwayjs/typeorm';
 import { R } from '../../common/base.error.utils';
 import { sendAlertMail } from '../../mcp/payNotify';
@@ -25,6 +26,7 @@ import {
   hasContact,
   isBereavement,
   isMood,
+  isNight,
   isReplyMode,
   maskCompanies,
   moodLabel,
@@ -33,6 +35,7 @@ import {
   questionOfDay,
   randomAlias,
   reactionsFor,
+  ViewerState,
 } from './rules';
 import { SEED_NOTES } from './seedData';
 import { TreeholeStore } from './store';
@@ -69,6 +72,10 @@ export class TreeholeService {
 
   @Inject()
   entitlementService: EntitlementService;
+
+  /** 内部 / 自测账号（和增长看板同一份名单），统计时排除 */
+  @Config('growthInternalUserIds')
+  internalUserIds: string[];
 
   /** 测试替身入口：会员判定 */
   memberCheck: ((userId: string) => Promise<boolean>) | null = null;
@@ -255,27 +262,39 @@ export class TreeholeService {
     userId?: string;
   }) {
     const store = await this.ready();
-    const tab = (
-      ['now', 'question', 'same', 'good'].includes(String(p.tab))
+    const guest = !p.userId;
+    type Tab = 'foryou' | 'now' | 'question' | 'same' | 'good';
+    let tab = (
+      ['foryou', 'now', 'question', 'same', 'good'].includes(String(p.tab))
         ? p.tab
         : 'now'
-    ) as 'now' | 'question' | 'same' | 'good';
+    ) as Tab;
+    // 「给你」要知道是谁在看；未登录就是「此刻」
+    if (tab === 'foryou' && guest) tab = 'now';
     const question = questionOfDay();
-    const guest = !p.userId;
+    let state: ViewerState | undefined;
+    if (tab === 'foryou' && p.userId) {
+      state = await store.viewerState(p.userId, bjDay());
+      if (!state.mood) state.night = isNight();
+    }
     const r = await store.feed({
       tab,
       mood: isMood(p.mood) ? p.mood : undefined,
       questionId: question.id,
       viewerId: p.userId,
+      state,
       // 未登录只给第一屏预览
       offset: guest ? 0 : Number(p.offset) || 0,
       limit: guest ? LIMITS.guestPreview : 12,
     });
     return {
       ...r,
+      tab,
       hasMore: guest ? false : r.hasMore,
       locked: guest && r.total > r.items.length,
       question: tab === 'question' ? question : undefined,
+      // 这一屏是按什么排的，前端照着说给用户听
+      basis: state,
     };
   }
 
@@ -778,6 +797,40 @@ export class TreeholeService {
       store.adminOverview(),
     ]);
     return { ...queue, overview };
+  }
+
+  /** 审核台「数据」：近 N 天的行为和内容数据，内部账号不算 */
+  async adminStats(days: unknown) {
+    const store = await this.ready();
+    return store.adminStats(Number(days) || 7, this.internalUserIds || []);
+  }
+
+  /**
+   * 导出埋点明细。用户标识换成不可逆的短码：同一个人始终是同一个码，
+   * 够做「一个人前后做了什么」的分析，但导出的文件里没有手机号和 IP。
+   */
+  async adminExport(days: unknown) {
+    const store = await this.ready();
+    const list = await store.adminEvents(
+      Number(days) || 7,
+      this.internalUserIds || []
+    );
+    const code = (id: string | null) =>
+      id
+        ? (id.startsWith('guest:') ? 'g_' : 'u_') +
+          createHash('sha256')
+            .update(`treehole:${id}`)
+            .digest('hex')
+            .slice(0, 10)
+        : '';
+    return {
+      rows: list.map(r => ({
+        time: r.time,
+        user: code(r.userId),
+        event: r.event,
+        props: r.props,
+      })),
+    };
   }
 
   async adminReview(body: {

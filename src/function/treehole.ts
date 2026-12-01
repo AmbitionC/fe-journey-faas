@@ -417,6 +417,34 @@ export class TreeholeHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '树洞数据看板',
+    functionName: 'treeholeAdminStats',
+    name: 'treeholeAdminStats',
+    path: '/treehole/admin/stats',
+    method: 'get',
+  })
+  @NoAuth()
+  async adminStats(@Query('days') days: string) {
+    await assertAdmin(this.ctx, this.redisService);
+    const data = await this.treeholeService.adminStats(days);
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '导出树洞埋点明细',
+    functionName: 'treeholeAdminExport',
+    name: 'treeholeAdminExport',
+    path: '/treehole/admin/export',
+    method: 'get',
+  })
+  @NoAuth()
+  async adminExport(@Query('days') days: string) {
+    await assertAdmin(this.ctx, this.redisService);
+    const data = await this.treeholeService.adminExport(days);
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '人工处理',
     functionName: 'treeholeAdminReview',
     name: 'treeholeAdminReview',

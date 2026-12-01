@@ -517,6 +517,112 @@ export function rankFeed<T extends RankInput>(rows: T[]): T[] {
   return [...rows].sort((a, b) => rankScore(b) - rankScore(a) || b.id - a.id);
 }
 
+// ---------- 按状态推荐（「给你」） ----------
+
+/**
+ * 看的人现在的状态，全部来自 ta 自己在树洞里留下的东西：
+ * 今天（或最近）签到的心情、最近一张纸条写完选的感受、身份标签里的方向。
+ */
+export interface ViewerState {
+  mood?: Mood;
+  /** 心情从哪来：今天签到 / 这几天签到过 / 最近写的纸条 */
+  moodFrom?: 'today' | 'recent' | 'note';
+  /** 最近一次写完说「还是堵着」，或者连着几天都是低落的心情 */
+  stuck?: boolean;
+  /** 身份标签里的方向，如「后端」 */
+  field?: string;
+  /** 北京时间深夜（23 点到 5 点） */
+  night?: boolean;
+}
+
+export type RecWhy = 'same' | 'field' | 'turn' | 'unanswered' | 'night';
+
+export interface RecInput extends RankInput {
+  mood: Mood;
+  field?: string;
+  /** 后来有转机：洞主写过后续，或者标过「有被安慰到」 */
+  moved: boolean;
+  /** 看的人已经回应过这张 */
+  reacted: boolean;
+  mine: boolean;
+}
+
+/** 处境相近的心情：等结果的一组，心里乱的一组 */
+const MOOD_KIN: Mood[][] = [
+  ['fail', 'pool', 'ghost'],
+  ['sleepless', 'compare', 'annoyed'],
+];
+export const kinMood = (a: Mood, b: Mood) =>
+  a !== b && MOOD_KIN.some(g => g.includes(a) && g.includes(b));
+
+/** 「27 届 · 后端」→「后端」。只有届别没有方向的不算。 */
+export function fieldOf(tag?: string | null): string | undefined {
+  const parts = String(tag || '')
+    .split(/[·•|｜/,，\s]+/)
+    .map(x => x.trim().toLowerCase())
+    .filter(Boolean)
+    .filter(x => !/^\d{2,4}\s*届?$/.test(x) && !/届$/.test(x));
+  return parts[parts.length - 1] || undefined;
+}
+
+export function isNight(now = new Date()): boolean {
+  const hour = new Date(now.getTime() + 8 * 3600 * 1000).getUTCHours();
+  return hour >= 23 || hour < 5;
+}
+
+/**
+ * 「给你」的打分。单位和 rankScore 一样是「小时」：加 72 相当于让三天前的纸条和刚发的并排。
+ * 「真实纸条三天内没人回应就顶在前面」这条不变，状态只在它之下调整先后。
+ */
+export function recommendScore(
+  n: RecInput,
+  s: ViewerState
+): { score: number; why?: RecWhy } {
+  let score = rankScore(n);
+  let why: RecWhy | undefined;
+  const set = (w: RecWhy) => {
+    if (!why) why = w;
+  };
+  if (n.mine) return { score: score - 240 };
+  if (s.mood) {
+    if (n.mood === s.mood) {
+      score += 72;
+      set('same');
+    } else if (kinMood(n.mood, s.mood)) score += 24;
+    // 自己正难受的时候，别人的好消息往后放一放；「被比下去了」的人放得更后
+    if (s.mood !== 'good' && n.mood === 'good')
+      score -= s.mood === 'compare' ? 72 : 18;
+  } else if (s.night && n.mood === 'sleepless') {
+    score += 48;
+    set('night');
+  }
+  if (s.stuck && n.moved && n.mood !== 'good') {
+    score += 48;
+    if (why !== 'same') why = 'turn';
+  }
+  if (s.field && n.field && n.field === s.field) {
+    score += 30;
+    set('field');
+  }
+  // 还没人回应的真实纸条：按状态加的分盖不过它，仍然排在最前
+  if (!n.isSeed && n.responses === 0 && n.ageHours < 72) {
+    score += 72;
+    set('unanswered');
+  }
+  if (n.reacted) score -= 60;
+  return { score, why };
+}
+
+export function recommendFeed<T extends RecInput>(
+  rows: T[],
+  state: ViewerState
+): { row: T; why?: RecWhy }[] {
+  return rows
+    .map(row => ({ row, ...recommendScore(row, state) }))
+    .sort((a, b) => b.score - a.score || b.row.id - a.row.id)
+    .map(({ row, why }) => ({ row, why }));
+}
+
 /** 初始内容自带的回应数随时间慢慢长出来（刚「发布」的纸条不会一上来就有十几个回应）。 */
 export function seedRamp(base: number, ageHours: number): number {
   if (base <= 0 || ageHours < 0) return 0;

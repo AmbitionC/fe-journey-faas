@@ -3,12 +3,17 @@ import {
   LIMITS,
   Mood,
   ReactionType,
+  RecWhy,
   ReplyMode,
   Risk,
+  ViewerState,
   aliasFor,
+  fieldOf,
+  isMood,
   questionById,
   rankFeed,
   reactionsFor,
+  recommendFeed,
   seedRamp,
 } from './rules';
 import type { SeedNote } from './seedData';
@@ -65,6 +70,8 @@ export interface NoteView {
   hasIris: boolean;
   comforted: boolean;
   mine: boolean;
+  /** 「给你」里这张为什么排在前面（和你一样 / 同方向 / 后来有转机 / 还没人回应 / 深夜） */
+  why?: RecWhy;
   /** 只有本人能看到自己纸条的状态 */
   status?: NoteRow['status'];
   visibility?: NoteRow['visibility'];
@@ -92,6 +99,47 @@ const PUBLIC_WHERE =
 
 const num = (v: unknown) => Number(v) || 0;
 const marks = (n: number) => Array(n).fill('?').join(',');
+
+/** 从进来到说完：每一步对应的埋点事件 */
+export const FUNNEL_STEPS: [string, string][] = [
+  ['treehole_view', '来过树洞'],
+  ['treehole_checkin', '点了心情'],
+  ['treehole_compose_open', '打开写纸条'],
+  ['treehole_compose_write', '开始写'],
+  ['treehole_compose_next', '写完进入最后一步'],
+  ['treehole_compose_done', '发出、留给自己或撕掉'],
+  ['treehole_feel', '说了写完的感受'],
+];
+
+export interface AdminStats {
+  days: number;
+  daily: {
+    day: string;
+    visitors: number;
+    notes: number;
+    vents: number;
+    reactions: number;
+    comments: number;
+    checkins: number;
+  }[];
+  /** 写完去了哪：public 放进树洞 / private 只留给自己 / tear 撕掉 */
+  dest: Record<string, number>;
+  replyModes: Record<string, number>;
+  moods: Record<string, { notes: number; checkins: number; vents: number }>;
+  /** 写完的感受，按去向分：选了感受的人数和其中「轻了一点」的 */
+  feels: Record<string, { total: number; lighter: number }>;
+  iris: { letters: number; talkTurns: number; talkUsers: number };
+  /** 行为埋点查到了没有（event_log） */
+  eventsReady: boolean;
+  visitors: number;
+  /** 这段时间里来过两天以上的人 */
+  returning: number;
+  funnel: { event: string; label: string; users: number }[];
+  events: { event: string; count: number; users: number }[];
+  tabs: Record<string, number>;
+  opensByWhy: Record<string, number>;
+  gates: Record<string, number>;
+}
 
 export class TreeholeStore {
   private schemaReady: Promise<void> | null = null;
@@ -228,13 +276,38 @@ export class TreeholeStore {
    */
   async seedMissing(seeds: SeedNote[]): Promise<number> {
     await this.ensureSchema();
-    const have = new Set<string>(
+    const existing = new Map<string, { id: number; content: string }>(
       (
         (await this.q(
-          'SELECT seed_key FROM treehole_note WHERE is_seed = 1'
+          'SELECT id, seed_key, content FROM treehole_note WHERE is_seed = 1'
         )) as any[]
-      ).map(r => String(r.seed_key))
+      ).map(r => [
+        String(r.seed_key),
+        { id: num(r.id), content: String(r.content) },
+      ])
     );
+    const have = new Set(existing.keys());
+    // 文案改过的（比如去掉段末句号）同步到已经写进库的那一份，状态和时间都不动
+    const wanted = new Map<string, string>();
+    for (const s of seeds) {
+      wanted.set(s.key, s.content);
+      if (s.followup) wanted.set(`${s.key}:f`, s.followup.text);
+    }
+    let synced = 0;
+    for (const [key, row] of existing) {
+      const text = wanted.get(key);
+      if (text === undefined || text === row.content) continue;
+      await this.q(
+        'UPDATE treehole_note SET content = ? WHERE id = ? AND is_seed = 1',
+        [text, row.id]
+      );
+      synced++;
+    }
+    if (synced) {
+      await this.q(
+        "UPDATE treehole_comment SET content = TRIM(TRAILING '。' FROM content) WHERE is_seed = 1 AND content LIKE '%。'"
+      );
+    }
     let added = 0;
     for (const s of seeds) {
       if (have.has(s.key)) continue;
@@ -560,10 +633,12 @@ export class TreeholeStore {
    * 量小：取最近 300 张在内存里排序再分页，「此刻」用 rankFeed，其余按时间倒序。
    */
   async feed(p: {
-    tab: 'now' | 'question' | 'same' | 'good';
+    tab: 'foryou' | 'now' | 'question' | 'same' | 'good';
     mood?: string;
     questionId?: string;
     viewerId?: string;
+    /** 「给你」按这个状态排 */
+    state?: ViewerState;
     offset?: number;
     limit?: number;
   }): Promise<{ items: NoteView[]; total: number; hasMore: boolean }> {
@@ -585,38 +660,106 @@ export class TreeholeStore {
       params
     )) as NoteRow[];
     let ordered = rows;
-    if (p.tab === 'now' && rows.length) {
+    const whys = new Map<number, RecWhy>();
+    if ((p.tab === 'now' || p.tab === 'foryou') && rows.length) {
       const ids = rows.map(r => num(r.id));
-      const [reacts, comments] = await Promise.all([
+      const foryou = p.tab === 'foryou';
+      const [reacts, comments, followups, mine] = await Promise.all([
         this.reactionCounts(ids),
         this.commentCounts(ids, true),
+        foryou
+          ? this.followupCounts(ids)
+          : Promise.resolve(new Map<number, number>()),
+        foryou
+          ? this.myReactions(ids, p.viewerId)
+          : Promise.resolve(new Map<number, ReactionType[]>()),
       ]);
-      const ranked = rankFeed(
-        rows.map(r => {
-          const id = num(r.id);
-          const rc = Object.values(reacts.get(id) || {}).reduce(
-            (a, b) => a + b,
-            0
-          );
-          return {
-            id,
-            ageHours: num(r.age_min) / 60,
-            responses: rc + (comments.get(id) || 0),
-            isSeed: !!r.is_seed,
-            row: r,
-          };
-        })
-      );
-      ordered = ranked.map(x => x.row);
+      const inputs = rows.map(r => {
+        const id = num(r.id);
+        const rc = Object.values(reacts.get(id) || {}).reduce(
+          (a, b) => a + b,
+          0
+        );
+        return {
+          id,
+          ageHours: num(r.age_min) / 60,
+          responses: rc + (comments.get(id) || 0),
+          isSeed: !!r.is_seed,
+          mood: r.mood,
+          field: fieldOf(r.tag),
+          moved: !!r.comforted || (followups.get(id) || 0) > 0,
+          reacted: (mine.get(id) || []).length > 0,
+          mine: !!p.viewerId && String(r.user_id) === String(p.viewerId),
+          row: r,
+        };
+      });
+      if (foryou) {
+        const ranked = recommendFeed(inputs, p.state || {});
+        ordered = ranked.map(x => x.row.row);
+        for (const x of ranked) if (x.why) whys.set(x.row.id, x.why);
+      } else ordered = rankFeed(inputs).map(x => x.row);
     }
     const offset = Math.max(0, Math.floor(p.offset || 0));
     const limit = Math.min(30, Math.max(1, Math.floor(p.limit || 12)));
     const page = ordered.slice(offset, offset + limit);
+    const items = await this.toViews(page, p.viewerId);
+    for (const item of items) {
+      const why = whys.get(item.id);
+      if (why) item.why = why;
+    }
     return {
-      items: await this.toViews(page, p.viewerId),
+      items,
       total: ordered.length,
       hasMore: offset + limit < ordered.length,
     };
+  }
+
+  /**
+   * 看的人现在的状态，只用 ta 自己在树洞里留下的东西：
+   * 今天签到的心情，没有就取三天内最近一次签到、再没有取七天内最近写的纸条；
+   * 最近一次写完说「还是堵着」，或者近五次签到里有三次以上是低落的心情，算「堵着」；
+   * 方向取最近一张带身份标签的纸条。
+   */
+  async viewerState(userId: string, today: string): Promise<ViewerState> {
+    await this.ensureSchema();
+    const [checkins, notes, vents] = await Promise.all([
+      this.q(
+        'SELECT mood, day, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_checkin WHERE user_id = ? ORDER BY day DESC LIMIT 5',
+        [userId]
+      ) as Promise<any[]>,
+      this.q(
+        `SELECT mood, tag, feel, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_note
+          WHERE user_id = ? AND is_seed = 0 AND status <> 'removed' ORDER BY id DESC LIMIT 5`,
+        [userId]
+      ) as Promise<any[]>,
+      this.q(
+        'SELECT mood, feel, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_vent WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+        [userId]
+      ) as Promise<any[]>,
+    ]);
+    const state: ViewerState = {};
+    const first = checkins[0];
+    const note = notes.find(n => num(n.age_h) <= 168 && isMood(n.mood));
+    if (first && first.day === today && isMood(first.mood)) {
+      state.mood = first.mood;
+      state.moodFrom = 'today';
+    } else if (first && num(first.age_h) <= 72 && isMood(first.mood)) {
+      state.mood = first.mood;
+      state.moodFrom = 'recent';
+    } else if (note) {
+      state.mood = note.mood;
+      state.moodFrom = 'note';
+    }
+    // 最近一次写完的感受（纸条和撕掉的里取更近的那次）
+    const lastFelt = [...notes, ...vents]
+      .filter(r => r.feel && num(r.age_h) <= 168)
+      .sort((a, b) => num(a.age_h) - num(b.age_h))[0];
+    const lowDays = checkins.filter(c => c.mood !== 'good').length;
+    if (state.mood !== 'good')
+      state.stuck = lastFelt?.feel === 'stuck' || lowDays >= 3;
+    const tagged = notes.find(n => fieldOf(n.tag));
+    if (tagged) state.field = fieldOf(tagged.tag);
+    return state;
   }
 
   /** 详情：公开的谁都能看（登录后）；没公开的只有本人。返回 null 表示看不到。 */
@@ -1244,5 +1387,298 @@ export class TreeholeStore {
       seedsQueued,
       seedsHidden,
     };
+  }
+  /**
+   * 树洞的行为数据（审核台「数据」一栏，也是导出的来源）。
+   *
+   * 两个来源：树洞自己的表（发了什么、回应了什么，是准的）和统一埋点表 event_log 里
+   * treehole_ 开头的事件（看了什么、点了什么、写到哪一步放弃的）。初始内容不算，
+   * exclude 里的内部账号不算。event_log 查不到时（表不存在）行为部分留空，不报错。
+   * 日期按北京时间分天。
+   */
+  async adminStats(days: number, exclude: string[] = []): Promise<AdminStats> {
+    await this.ensureSchema();
+    const span = Math.min(90, Math.max(1, Math.floor(days) || 7));
+    const off = num(
+      (
+        (await this.q(
+          'SELECT TIMESTAMPDIFF(MINUTE, UTC_TIMESTAMP(), NOW()) AS off'
+        )) as any[]
+      )[0]?.off
+    );
+    // 库的时钟不一定是北京时间：先算出差多少分钟，分天时补上
+    const shift = 480 - off;
+    const dayOf = (col: string) =>
+      `DATE_FORMAT(DATE_ADD(${col}, INTERVAL ${shift} MINUTE), '%Y-%m-%d')`;
+    const since = (col: string) =>
+      `${col} >= DATE_SUB(NOW(), INTERVAL ${span} DAY)`;
+    const ex = exclude.map(String).filter(Boolean);
+    const notIn = (col: string) =>
+      ex.length
+        ? ` AND (${col} IS NULL OR ${col} NOT IN (${marks(ex.length)}))`
+        : '';
+    const rows = (sql: string, times = 1) =>
+      this.q(sql, ex.length ? Array(times).fill(ex).flat() : []) as Promise<
+        any[]
+      >;
+
+    const daily = new Map<string, AdminStats['daily'][number]>();
+    const today = Date.now() + 8 * 3600 * 1000;
+    for (let i = span - 1; i >= 0; i--) {
+      const day = new Date(today - i * 86400000).toISOString().slice(0, 10);
+      daily.set(day, {
+        day,
+        visitors: 0,
+        notes: 0,
+        vents: 0,
+        reactions: 0,
+        comments: 0,
+        checkins: 0,
+      });
+    }
+    const fill = (
+      list: any[],
+      key: Exclude<keyof AdminStats['daily'][number], 'day'>
+    ) => {
+      for (const r of list) {
+        const d = daily.get(String(r.day));
+        if (d) d[key] = num(r.n);
+      }
+    };
+    const [notes, vents, reactions, comments, checkins] = await Promise.all([
+      rows(
+        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_note
+          WHERE is_seed = 0 AND ${since('created_at')}${notIn(
+          'user_id'
+        )} GROUP BY day`
+      ),
+      rows(
+        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_vent
+          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY day`
+      ),
+      rows(
+        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_reaction
+          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY day`
+      ),
+      rows(
+        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_comment
+          WHERE is_seed = 0 AND ${since('created_at')}${notIn(
+          'user_id'
+        )} GROUP BY day`
+      ),
+      rows(
+        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_checkin
+          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY day`
+      ),
+    ]);
+    fill(notes, 'notes');
+    fill(vents, 'vents');
+    fill(reactions, 'reactions');
+    fill(comments, 'comments');
+    fill(checkins, 'checkins');
+
+    // 写到哪去了、想要什么回应、各种心情、写完的感受
+    const [dest, modes, moods, feels, iris, talk] = await Promise.all([
+      rows(
+        `SELECT visibility AS k, COUNT(*) n FROM treehole_note
+          WHERE is_seed = 0 AND parent_id IS NULL AND ${since(
+            'created_at'
+          )}${notIn('user_id')} GROUP BY visibility`
+      ),
+      rows(
+        `SELECT reply_mode AS k, COUNT(*) n FROM treehole_note
+          WHERE is_seed = 0 AND parent_id IS NULL AND visibility = 'public' AND ${since(
+            'created_at'
+          )}${notIn('user_id')} GROUP BY reply_mode`
+      ),
+      rows(
+        `SELECT mood AS k, src, SUM(n) AS n FROM (
+           SELECT mood, 'notes' AS src, COUNT(*) n FROM treehole_note
+            WHERE is_seed = 0 AND parent_id IS NULL AND ${since(
+              'created_at'
+            )}${notIn('user_id')} GROUP BY mood
+           UNION ALL
+           SELECT mood, 'checkins' AS src, COUNT(*) n FROM treehole_checkin
+            WHERE ${since('created_at')}${notIn('user_id')} GROUP BY mood
+           UNION ALL
+           SELECT mood, 'vents' AS src, COUNT(*) n FROM treehole_vent
+            WHERE mood <> '' AND ${since('created_at')}${notIn(
+          'user_id'
+        )} GROUP BY mood
+         ) t GROUP BY mood, src`,
+        3
+      ),
+      rows(
+        `SELECT k, feel, SUM(n) AS n FROM (
+           SELECT visibility AS k, feel, COUNT(*) n FROM treehole_note
+            WHERE is_seed = 0 AND feel IS NOT NULL AND ${since(
+              'created_at'
+            )}${notIn('user_id')} GROUP BY visibility, feel
+           UNION ALL
+           SELECT 'tear' AS k, feel, COUNT(*) n FROM treehole_vent
+            WHERE feel IS NOT NULL AND ${since('created_at')}${notIn(
+          'user_id'
+        )} GROUP BY feel
+         ) t GROUP BY k, feel`,
+        2
+      ),
+      rows(
+        `SELECT COUNT(*) n FROM treehole_note
+          WHERE is_seed = 0 AND iris_reply IS NOT NULL AND ${since(
+            'created_at'
+          )}${notIn('user_id')}`
+      ),
+      rows(
+        `SELECT COUNT(*) n, COUNT(DISTINCT user_id) u FROM treehole_talk
+          WHERE role = 'user' AND ${since('created_at')}${notIn('user_id')}`
+      ),
+    ]);
+    const tally = (list: any[]) => {
+      const out: Record<string, number> = {};
+      for (const r of list) out[String(r.k)] = num(r.n);
+      return out;
+    };
+    const moodSplit: AdminStats['moods'] = {};
+    for (const r of moods) {
+      const m = (moodSplit[String(r.k)] ||= {
+        notes: 0,
+        checkins: 0,
+        vents: 0,
+      });
+      m[String(r.src) as 'notes' | 'checkins' | 'vents'] = num(r.n);
+    }
+    const feelSplit: AdminStats['feels'] = {};
+    for (const r of feels) {
+      const f = (feelSplit[String(r.k)] ||= { total: 0, lighter: 0 });
+      f.total += num(r.n);
+      if (r.feel === 'lighter') f.lighter += num(r.n);
+    }
+    const destSplit = tally(dest);
+    destSplit.tear = [...daily.values()].reduce((a, d) => a + d.vents, 0);
+
+    // ---- 行为埋点 ----
+    const stats: AdminStats = {
+      days: span,
+      daily: [...daily.values()],
+      dest: destSplit,
+      replyModes: tally(modes),
+      moods: moodSplit,
+      feels: feelSplit,
+      iris: {
+        letters: num(iris[0]?.n),
+        talkTurns: num(talk[0]?.n),
+        talkUsers: num(talk[0]?.u),
+      },
+      eventsReady: false,
+      visitors: 0,
+      returning: 0,
+      funnel: [],
+      events: [],
+      tabs: {},
+      opensByWhy: {},
+      gates: {},
+    };
+    try {
+      const ev = `event LIKE 'treehole\\_%' AND ${since('createTime')}${notIn(
+        'userId'
+      )}`;
+      const [byEvent, byDay, active, tabs, whys, gates] = await Promise.all([
+        rows(
+          `SELECT event, COUNT(*) n, COUNT(DISTINCT userId) u FROM event_log WHERE ${ev} GROUP BY event ORDER BY n DESC`
+        ),
+        rows(
+          `SELECT ${dayOf(
+            'createTime'
+          )} AS day, COUNT(DISTINCT userId) n FROM event_log
+            WHERE event = 'treehole_view' AND ${since('createTime')}${notIn(
+            'userId'
+          )} GROUP BY day`
+        ),
+        rows(
+          `SELECT COUNT(*) n, SUM(d >= 2) r FROM (
+             SELECT userId, COUNT(DISTINCT ${dayOf(
+               'createTime'
+             )}) d FROM event_log
+              WHERE event = 'treehole_view' AND ${since('createTime')}${notIn(
+            'userId'
+          )} GROUP BY userId
+           ) t`
+        ),
+        rows(
+          `SELECT JSON_UNQUOTE(JSON_EXTRACT(props, '$.tab')) AS k, COUNT(*) n FROM event_log
+            WHERE event = 'treehole_feed_view' AND ${since(
+              'createTime'
+            )}${notIn('userId')} GROUP BY k`
+        ),
+        rows(
+          `SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.why')), 'none') AS k, COUNT(*) n FROM event_log
+            WHERE event = 'treehole_note_open' AND ${since(
+              'createTime'
+            )}${notIn('userId')} GROUP BY k`
+        ),
+        rows(
+          `SELECT JSON_UNQUOTE(JSON_EXTRACT(props, '$.action')) AS k, COUNT(*) n FROM event_log
+            WHERE event = 'treehole_login_gate' AND ${since(
+              'createTime'
+            )}${notIn('userId')} GROUP BY k`
+        ),
+      ]);
+      fill(byDay, 'visitors');
+      stats.events = byEvent.map(r => ({
+        event: String(r.event),
+        count: num(r.n),
+        users: num(r.u),
+      }));
+      stats.visitors = num(active[0]?.n);
+      stats.returning = num(active[0]?.r);
+      stats.tabs = tally(tabs);
+      stats.opensByWhy = tally(whys);
+      stats.gates = tally(gates);
+      const users = (name: string) =>
+        stats.events.find(e => e.event === name)?.users || 0;
+      // 从进来到说完的每一步各剩多少人（按人去重，不是按次）
+      stats.funnel = FUNNEL_STEPS.map(([event, label]) => ({
+        event,
+        label,
+        users: users(event),
+      }));
+      stats.daily = [...daily.values()];
+      stats.eventsReady = true;
+    } catch {
+      // 埋点表查不到：行为部分留空
+    }
+    return stats;
+  }
+
+  /** 导出树洞埋点明细（管理员下载 CSV 用）。用户标识由调用方打码，这里原样给。 */
+  async adminEvents(
+    days: number,
+    exclude: string[] = [],
+    limit = 20000
+  ): Promise<
+    { time: string; userId: string | null; event: string; props: string }[]
+  > {
+    const span = Math.min(90, Math.max(1, Math.floor(days) || 7));
+    const ex = exclude.map(String).filter(Boolean);
+    try {
+      const list = (await this.q(
+        `SELECT DATE_FORMAT(createTime, '%Y-%m-%d %H:%i:%s') AS time, userId, event, props FROM event_log
+          WHERE event LIKE 'treehole\\_%' AND createTime >= DATE_SUB(NOW(), INTERVAL ${span} DAY)${
+          ex.length
+            ? ` AND (userId IS NULL OR userId NOT IN (${marks(ex.length)}))`
+            : ''
+        } ORDER BY id DESC LIMIT ${Math.min(50000, Math.max(1, limit))}`,
+        ex
+      )) as any[];
+      return list.map(r => ({
+        time: String(r.time),
+        userId: r.userId == null ? null : String(r.userId),
+        event: String(r.event),
+        props:
+          typeof r.props === 'string' ? r.props : JSON.stringify(r.props ?? {}),
+      }));
+    } catch {
+      return [];
+    }
   }
 }
