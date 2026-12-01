@@ -27,7 +27,7 @@ import {
 } from './alipay';
 import { track } from './analytics';
 import { describeEntry, entryProps, sanitizeEntry } from './attribution';
-import { notifySafely, PayEvent } from './payNotify';
+import { notifySafely, PayEvent, yuan } from './payNotify';
 import type { Product } from './store';
 import { isProduct, payReturnUrl, siteOf } from './sites';
 
@@ -55,7 +55,9 @@ export const wechatTrustReport = () => process.env.WECHAT_TRUST_REPORT !== '0';
 /** 支付宝暂停收款（额度被调为 0）；置灰并给出下面的说明。 */
 export const alipayPaused = () => process.env.ALIPAY_PAUSED !== '0';
 export const ALIPAY_PAUSED_NOTICE =
-  '近期购买人数较多，支付宝收款额度暂时不足，请先用微信扫码支付';
+  '当前购买人数较多，支付宝通道暂不可用，请使用微信支付';
+/** 展示收款码后至少过这么久，「我已完成支付」才会确认到账（后台计时，前端不显示倒计时）。 */
+export const WECHAT_CONFIRM_SECONDS = 40;
 export const SOLD_OUT_MESSAGE = '该商品暂时缺货，可以先选其他套餐';
 
 /** 没有可用收款方式的商品（未开通支付宝，或超过支付宝单笔限额且微信已关）显示缺货。 */
@@ -325,6 +327,39 @@ function alipayUrlOf(
   });
 }
 
+/** 收款邮件里的「一键核对」链接：管理后台开发者服务页，直接定位到这一单。 */
+export function reviewUrlOf(orderNo: string): string {
+  const base = (
+    process.env.ADMIN_SITE_URL || 'https://front-end-journey-manager.vercel.app'
+  ).replace(/\/+$/, '');
+  return `${base}/developer?order=${encodeURIComponent(orderNo)}`;
+}
+
+export const REVOKE_NOTICE_TITLE = '订单未到账，权益已收回';
+
+function revokeNoticeBody(o: any): string {
+  const name = findSku(o.sku)?.name || String(o.sku);
+  return (
+    `你的「${name}」订单（¥${yuan(Number(o.amount_cents))}，订单号 ${o.order_no}）` +
+    '我们核对微信收款记录时没有找到这笔付款，这一单开通的会员和点数已收回。' +
+    '如果你确实已经付过款，点下面的「我已付款，申请复核」，我们核实后会马上恢复。'
+  );
+}
+
+/**
+ * 微信扫码临时收款（无到账校验）：用户点了「我已完成支付」，且距展示收款码已满
+ * WECHAT_CONFIRM_SECONDS 秒才发放；不满就保持「确认中」，等前端下次轮询。
+ */
+async function confirmWechatReport(rt: McpRuntime, orderNo: string) {
+  const waited =
+    typeof rt.billing.secondsSinceQr === 'function'
+    ? await rt.billing.secondsSinceQr(orderNo)
+    : WECHAT_CONFIRM_SECONDS;
+  if (waited < WECHAT_CONFIRM_SECONDS) return false;
+  await fulfillTracked(rt, orderNo, 'wechat:self_report');
+  return true;
+}
+
 /** 主动查单并在确认到账时发货；通知与查单同时到也只会发一次（fulfill 幂等）。 */
 async function syncAlipay(rt: McpRuntime, o: any) {
   const r = await queryTrade(rt.alipay!, o.order_no);
@@ -421,6 +456,11 @@ export async function handleSelfServe(
   try {
     // 后台总览：账户、Key、最近流水与订单。未开通时 account 为 null，前端引导点「开通」。
     if (path === '/mcp/me' && method === 'GET') {
+      // 点了「我已完成支付」后没等到轮询就关了页面的单，回来时补上确认
+      if (wechatTrustReport())
+        for (const o of await rt.billing.ordersOf(userId))
+          if (o.status === 'self_reported')
+            await confirmWechatReport(rt, o.order_no);
       const account = await rt.billing.getAccount(userId);
       const tier = effectiveTier(account);
       const [keys, ledger, orders, admin] = await Promise.all([
@@ -580,6 +620,8 @@ export async function handleSelfServe(
           userId,
           props: { orderNo: o.order_no, channel: 'alipay' },
         });
+      if (wechatQrEnabled() && typeof rt.billing.markQrShown === 'function')
+        await rt.billing.markQrShown(o.order_no);
       return send(res, 200, {
         success: true,
         data: {
@@ -590,9 +632,7 @@ export async function handleSelfServe(
                 qr: PAY_QR,
                 howToPay: `微信扫码支付 ¥${(
                   Number(o.amount_cents) / 100
-                ).toFixed(2)}，转账备注填写 ${payCode(
-                  o.order_no
-                )}，付完点「我已支付」。`,
+                ).toFixed(2)}，付完点「我已完成支付」。`,
                 alipayPaused: rt.alipay && alipayPaused() ? ALIPAY_PAUSED_NOTICE : null,
               }
             : {}),
@@ -610,9 +650,13 @@ export async function handleSelfServe(
       const orderNo = String(data.orderNo || '');
       const ok = await rt.billing.reportPaid(orderNo, userId);
       if (!ok) {
-        const o = await rt.billing.getOrder(orderNo);
+        let o = await rt.billing.getOrder(orderNo);
         if (!o || o.user_id !== userId)
           return send(res, 404, { success: false, message: '订单不存在' });
+        if (o.status === 'self_reported' && wechatTrustReport()) {
+          await confirmWechatReport(rt, orderNo);
+          o = await rt.billing.getOrder(orderNo);
+        }
         return send(res, 200, {
           success: true,
           data: orderView(o),
@@ -630,23 +674,39 @@ export async function handleSelfServe(
         await notifySafely(rt.payNotify, {
           ...payEventOf(reported, 'reported', 'wechat'),
           source: describeEntry(src?.entry),
+          autoGranted: wechatTrustReport(),
+          reviewUrl: reviewUrlOf(orderNo),
         });
       }
-      const instant = wechatTrustReport() || rt.autoFulfill;
-      if (instant)
-        await fulfillTracked(
-          rt,
-          orderNo,
-          wechatTrustReport() ? 'wechat:self_report' : 'auto'
-        );
+      if (wechatTrustReport()) {
+        await confirmWechatReport(rt, orderNo);
+        const o = await rt.billing.getOrder(orderNo);
+        return send(res, 200, {
+          success: true,
+          data: orderView(o),
+          message: o?.status === 'paid' ? '已到账发放' : '正在确认支付结果',
+        });
+      }
+      if (rt.autoFulfill) await fulfillTracked(rt, orderNo, 'auto');
       const o = await rt.billing.getOrder(orderNo);
       return send(res, 200, {
         success: true,
         data: orderView(o),
-        message: instant
+        message: rt.autoFulfill
           ? '已到账发放'
           : '已收到你的支付声明，核对到账后自动发放（通常 12 小时内）',
       });
+    }
+
+    // 点了「我已完成支付」之后前端轮询：确认等待到点就发放
+    if (path === '/mcp/me/orders/wechat/sync' && method === 'POST') {
+      const o = await rt.billing.getOrder(String(data.orderNo || ''));
+      if (!o || o.user_id !== userId)
+        return send(res, 404, { success: false, message: '订单不存在' });
+      if (o.status === 'self_reported' && wechatTrustReport())
+        await confirmWechatReport(rt, o.order_no);
+      const now = await rt.billing.getOrder(o.order_no);
+      return send(res, 200, { success: true, data: orderView(now) });
     }
 
     // 点「支付宝付款」时现取一条新签的链接（同一订单号重复付款支付宝会关联到原单，不会扣两次）
@@ -729,6 +789,49 @@ export async function handleSelfServe(
       });
     }
 
+    // 站内信：未读列表 / 标记已读 / 对「已收回」申诉
+    if (path === '/mcp/me/notices' && method === 'GET') {
+      const rows = await rt.billing.unreadNotices(userId);
+      return send(res, 200, {
+        success: true,
+        data: (rows || []).map((n: any) => ({
+          id: Number(n.id),
+          title: n.title,
+          body: n.body,
+          orderNo: n.ref || null,
+          appealable: n.title === REVOKE_NOTICE_TITLE && !!n.ref,
+          createdAt: n.created_at,
+        })),
+      });
+    }
+    if (path === '/mcp/me/notices/read' && method === 'POST') {
+      await rt.billing.readNotice(userId, Number(data.id) || 0);
+      return send(res, 200, { success: true });
+    }
+    if (path === '/mcp/me/notices/appeal' && method === 'POST') {
+      const orderNo = String(data.orderNo || '');
+      if (data.id) await rt.billing.readNotice(userId, Number(data.id) || 0);
+      const first = await rt.billing.markAppeal(orderNo, userId);
+      if (first) {
+        const o = await rt.billing.getOrder(orderNo);
+        await track(rt, {
+          event: 'order_appealed',
+          userId,
+          props: { orderNo },
+        });
+        if (o)
+          await notifySafely(rt.payNotify, {
+            ...payEventOf(o, 'reported', 'wechat'),
+            appeal: true,
+            reviewUrl: reviewUrlOf(orderNo),
+          });
+      }
+      return send(res, 200, {
+        success: true,
+        message: '已提交复核，核实后会恢复你的会员和点数',
+      });
+    }
+
     if (path === '/mcp/me/orders' && method === 'GET') {
       return send(res, 200, {
         success: true,
@@ -757,10 +860,13 @@ export async function handleBillingAdmin(
     rt.adminIdOf ? rt.adminIdOf(req.headers as any) : Promise.resolve('admin');
   if (path === '/mcp/admin/orders' && method === 'GET') {
     const status = url.searchParams.get('status') || undefined;
-    const rows = await rt.billing.listOrders(
-      status,
-      Number(url.searchParams.get('limit') || 100)
-    );
+    const one = url.searchParams.get('orderNo');
+    const rows = one
+      ? [await rt.billing.getOrder(one)].filter(Boolean)
+      : await rt.billing.listOrders(
+          status,
+          Number(url.searchParams.get('limit') || 100)
+        );
     return {
       status: 200,
       body: {
@@ -788,6 +894,71 @@ export async function handleBillingAdmin(
     return {
       status: r === 'not_found' ? 404 : 200,
       body: { success: r !== 'not_found', result: r, message: msg },
+    };
+  }
+  // 微信自报单核对（收款邮件「一键核对」）：到账只记备注；没到账收回权益并发站内信；申诉核实后恢复
+  if (path === '/mcp/admin/orders/verify' && method === 'POST') {
+    const ok = await rt.billing.markVerified(
+      String(data.orderNo || ''),
+      await actor()
+    );
+    return {
+      status: ok ? 200 : 404,
+      body: {
+        success: ok,
+        message: ok ? '已记为核对到账' : '订单不存在或不是已发放状态',
+      },
+    };
+  }
+  if (path === '/mcp/admin/orders/revoke' && method === 'POST') {
+    const orderNo = String(data.orderNo || '');
+    const r = await rt.billing.revokeSelfReported(
+      orderNo,
+      await actor(),
+      data.note
+    );
+    if (r === 'ok') {
+      const o = await rt.billing.getOrder(orderNo);
+      if (o)
+        await rt.billing.addNotice(
+          o.user_id,
+          REVOKE_NOTICE_TITLE,
+          revokeNoticeBody(o),
+          orderNo
+        );
+      await track(rt, { event: 'order_revoked', props: { orderNo } });
+    }
+    const msg = {
+      ok: '已收回这一单的会员和点数，并给用户发了站内信',
+      not_found: '订单不存在',
+      not_revocable: '只能收回按微信自报发放、且还没处理过的订单',
+    }[r];
+    return {
+      status: r === 'not_found' ? 404 : r === 'ok' ? 200 : 400,
+      body: { success: r === 'ok', result: r, message: msg },
+    };
+  }
+  if (path === '/mcp/admin/orders/restore' && method === 'POST') {
+    const orderNo = String(data.orderNo || '');
+    const ok = await rt.billing.restoreRevoked(orderNo, await actor());
+    if (ok) {
+      const o = await rt.billing.getOrder(orderNo);
+      if (o)
+        await rt.billing.addNotice(
+          o.user_id,
+          '复核通过，权益已恢复',
+          `你的「${findSku(o.sku)?.name || o.sku}」订单（${orderNo}）复核到账，会员和点数已恢复，抱歉给你添麻烦了。`,
+          orderNo,
+          'order_restored'
+        );
+      await track(rt, { event: 'order_restored', props: { orderNo } });
+    }
+    return {
+      status: ok ? 200 : 400,
+      body: {
+        success: ok,
+        message: ok ? '已恢复权益并通知用户' : '只能恢复已收回的订单',
+      },
     };
   }
   // 收款提醒自检：用一张假订单走一遍短信 / 邮件通道（标【测试】，不碰订单表）

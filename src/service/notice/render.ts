@@ -44,6 +44,9 @@ export const KINDS: Record<string, KindDef> = {
   // 其他
   badge: { category: 'system', source: 'badge', merge: true },
   member_expire: { category: 'system', source: 'member', merge: false },
+  // 微信扫码自报付款：核对未到账收回 / 复核后恢复（2026-12-01，mcp/billing 写入）
+  order_revoked: { category: 'system', source: 'member', merge: false },
+  order_restored: { category: 'system', source: 'member', merge: false },
   referral_reward: { category: 'system', source: 'referral', merge: false },
 };
 
