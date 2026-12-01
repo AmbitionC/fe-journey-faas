@@ -56,6 +56,14 @@ function reacts(spec: string): Partial<Record<ReactionType, number>> {
   return out;
 }
 
+/**
+ * 真人发帖很少在一段话的末尾打句号（owner 2026-12-01）。初始内容照这个习惯来：
+ * 每一段末尾的句号去掉，句子中间的不动。Iris 的回信是 AI 写的，不走这里。
+ */
+export function casual(text: string): string {
+  return text.replace(/。+(?=\n|$)/g, '');
+}
+
 function n(
   key: string,
   days: number,
@@ -70,17 +78,21 @@ function n(
     offsetMin: Math.round(days * 1440),
     mood,
     mode,
-    content,
+    content: casual(content),
     tag: x.tag,
     q: x.q,
     reacts: reacts(r),
     comments: (x.cs || []).map(([afterMin, text, owner]) => ({
       afterMin,
-      text,
+      text: casual(text),
       owner: !!owner,
     })),
     followup: x.fu
-      ? { afterMin: Math.round(x.fu[0] * 1440), text: x.fu[1], mood: x.fu[2] }
+      ? {
+          afterMin: Math.round(x.fu[0] * 1440),
+          text: casual(x.fu[1]),
+          mood: x.fu[2],
+        }
       : undefined,
     iris: x.iris,
   };

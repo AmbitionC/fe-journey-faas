@@ -10,16 +10,20 @@ import {
   cleanText,
   crisisKeywordLevel,
   decide,
+  fieldOf,
   hasContact,
   isBereavement,
+  isNight,
+  kinMood,
   maskCompanies,
   parseModeration,
   questionOfDay,
   rankFeed,
   reactionsFor,
+  recommendFeed,
   seedRamp,
 } from '../src/service/treehole/rules';
-import { SEED_NOTES } from '../src/service/treehole/seedData';
+import { SEED_NOTES, casual } from '../src/service/treehole/seedData';
 
 describe('树洞规则', () => {
   it('回应跟着心情换：好消息只有恭喜和蹭蹭，发泄类把帮你骂排第一', () => {
@@ -123,7 +127,127 @@ describe('树洞规则', () => {
   });
 });
 
+describe('树洞按状态推荐', () => {
+  const base = {
+    ageHours: 5,
+    responses: 3,
+    isSeed: true,
+    moved: false,
+    reacted: false,
+    mine: false,
+  };
+  const row = (id: number, mood: any, extra: Record<string, unknown> = {}) => ({
+    id,
+    mood,
+    ...base,
+    ...extra,
+  });
+
+  it('身份标签里取方向；届别不算方向', () => {
+    assert.strictEqual(fieldOf('27 届 · 后端'), '后端');
+    assert.strictEqual(fieldOf('27届·Agent 开发'), '开发');
+    assert.strictEqual(fieldOf('27 届'), undefined);
+    assert.strictEqual(fieldOf(''), undefined);
+    assert.strictEqual(fieldOf(null), undefined);
+  });
+
+  it('深夜按北京时间算', () => {
+    assert.ok(isNight(new Date('2026-12-01T16:30:00Z')));
+    assert.ok(isNight(new Date('2026-12-01T20:00:00Z')));
+    assert.ok(!isNight(new Date('2026-12-01T06:00:00Z')));
+  });
+
+  it('处境相近的心情互为近邻，自己和自己不算', () => {
+    assert.ok(kinMood('fail', 'pool'));
+    assert.ok(kinMood('sleepless', 'annoyed'));
+    assert.ok(!kinMood('fail', 'fail'));
+    assert.ok(!kinMood('fail', 'offer'));
+  });
+
+  it('同一种心情排最前并说明原因，近邻其次，别人的好消息往后放', () => {
+    const out = recommendFeed(
+      [row(1, 'good'), row(2, 'offer'), row(3, 'ghost'), row(4, 'pool')],
+      { mood: 'pool' }
+    );
+    assert.deepStrictEqual(
+      out.map(x => x.row.id),
+      [4, 3, 2, 1]
+    );
+    assert.strictEqual(out[0].why, 'same');
+    assert.strictEqual(out[1].why, undefined);
+  });
+
+  it('「被比下去了」的人，别人的好消息放得更后；自己有好消息时先看好消息', () => {
+    const rows = [row(1, 'good'), row(2, 'offer', { ageHours: 60 })];
+    assert.deepStrictEqual(
+      recommendFeed(rows, { mood: 'compare' }).map(x => x.row.id),
+      [2, 1]
+    );
+    assert.deepStrictEqual(
+      recommendFeed(rows, { mood: 'good' }).map(x => x.row.id),
+      [1, 2]
+    );
+  });
+
+  it('还堵着的人，先看到后来有转机的；回应过的往后放，自己的放最后', () => {
+    const out = recommendFeed(
+      [
+        row(1, 'annoyed'),
+        row(2, 'annoyed', { moved: true, ageHours: 40 }),
+        row(3, 'fail', { reacted: true }),
+        row(4, 'fail', { mine: true, ageHours: 1 }),
+      ],
+      { mood: 'fail', stuck: true }
+    );
+    assert.deepStrictEqual(
+      out.map(x => x.row.id),
+      [2, 3, 1, 4]
+    );
+    assert.strictEqual(out.find(x => x.row.id === 2)!.why, 'turn');
+    assert.strictEqual(out.find(x => x.row.id === 4)!.why, undefined);
+  });
+
+  it('同方向的排前面；没人回应的真实纸条仍然顶在最前', () => {
+    const out = recommendFeed(
+      [
+        row(1, 'pool', { field: '后端' }),
+        row(2, 'offer', { field: '后端', ageHours: 20 }),
+        row(3, 'annoyed', { isSeed: false, responses: 0, ageHours: 50 }),
+        row(4, 'offer', { field: '算法', ageHours: 20 }),
+      ],
+      { field: '后端' }
+    );
+    assert.deepStrictEqual(
+      out.map(x => x.row.id),
+      [3, 1, 2, 4]
+    );
+    assert.strictEqual(out[0].why, 'unanswered');
+    assert.strictEqual(out[1].why, 'field');
+  });
+
+  it('没有状态的深夜，把睡不着的排前面', () => {
+    const out = recommendFeed(
+      [row(1, 'fail'), row(2, 'sleepless', { ageHours: 30 })],
+      { night: true }
+    );
+    assert.strictEqual(out[0].row.id, 2);
+    assert.strictEqual(out[0].why, 'night');
+  });
+});
+
 describe('树洞初始内容', () => {
+  it('段末不带句号：真人发帖很少在最后打句号，句子中间的不动', () => {
+    assert.strictEqual(casual('挂了。两周啊。'), '挂了。两周啊');
+    assert.strictEqual(casual('第一段。\n\n第二段。'), '第一段\n\n第二段');
+    assert.strictEqual(casual('是谁让时间有限的？'), '是谁让时间有限的？');
+    for (const s of SEED_NOTES) {
+      assert.ok(!/。(\n|$)/.test(s.content), s.key);
+      for (const c of s.comments || []) assert.ok(!/。$/.test(c.text), s.key);
+      if (s.followup) assert.ok(!/。(\n|$)/.test(s.followup.text), s.key);
+    }
+  });
+
+
   it('key 唯一，数量在一百张左右', () => {
     const keys = new Set(SEED_NOTES.map(s => s.key));
     assert.strictEqual(keys.size, SEED_NOTES.length);

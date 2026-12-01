@@ -404,6 +404,104 @@ describe('树洞（真 MySQL）', function () {
     assert.strictEqual(ov.feels, 3);
   });
 
+  it('初始内容改了文案：已经写进库的同步过来，状态不动', async () => {
+    const [seed] = await q("SELECT id, content FROM treehole_note WHERE seed_key = 'p01'");
+    await q('UPDATE treehole_note SET content = ? WHERE id = ?', [`${seed.content}。`, seed.id]);
+    await q("UPDATE treehole_comment SET content = CONCAT(content, '。') WHERE is_seed = 1 AND note_id = ?", [seed.id]);
+    assert.strictEqual(await svc.store.seedMissing(SEED_NOTES), 0);
+    const [after] = await q('SELECT content, status FROM treehole_note WHERE id = ?', [seed.id]);
+    assert.strictEqual(after.content, seed.content);
+    assert.strictEqual(after.status, 'approved');
+    const [{ n }] = await q("SELECT COUNT(*) n FROM treehole_comment WHERE is_seed = 1 AND content LIKE '%。'");
+    assert.strictEqual(Number(n), 0);
+  });
+
+  it('给你：按签到的心情排，带上原因；未登录退回此刻', async () => {
+    // 用户 1 今天签到的是「就是烦」
+    const mine = await svc.feed({ tab: 'foryou', userId: '1' });
+    assert.strictEqual(mine.tab, 'foryou');
+    assert.strictEqual(mine.basis?.mood, 'annoyed');
+    assert.strictEqual(mine.basis?.moodFrom, 'today');
+    const others = mine.items.filter(i => !i.mine);
+    const top = others.filter(i => i.why !== 'unanswered').slice(0, 3);
+    assert.ok(top.length === 3 && top.every(i => i.mood === 'annoyed' && i.why === 'same'));
+    // 自己的纸条不出现在第一屏
+    assert.ok(mine.items.every(i => !i.mine));
+    // 最近一次写完的感受说了算：纸条上那次「轻了一点」是三小时前，刚撕掉的那张说「还是堵着」
+    await q('UPDATE treehole_note SET created_at = DATE_SUB(NOW(), INTERVAL 3 HOUR) WHERE id = ?', [noteId]);
+    assert.strictEqual((await svc.store.viewerState('1', mine.basis ? new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10) : '')).stuck, true);
+    // 没有任何状态的人：不带心情，也不报错
+    const fresh = await svc.feed({ tab: 'foryou', userId: 'nobody' });
+    assert.strictEqual(fresh.basis?.mood, undefined);
+    assert.strictEqual(fresh.items.length, 12);
+    const guest = await svc.feed({ tab: 'foryou' });
+    assert.strictEqual(guest.tab, 'now');
+    assert.strictEqual(guest.basis, undefined);
+    assert.ok(guest.items.every(i => i.why === undefined));
+  });
+
+  it('数据看板：内容数据来自树洞的表，行为数据来自埋点；内部账号和初始内容不算', async () => {
+    // 埋点表还没有：内容部分照常，行为部分留空
+    const bare = await svc.adminStats(7);
+    assert.strictEqual(bare.eventsReady, false);
+    assert.strictEqual(bare.daily.length, 7);
+    const today = bare.daily[bare.daily.length - 1];
+    assert.ok(today.notes >= 3 && today.reactions >= 1 && today.checkins >= 1);
+    assert.strictEqual(today.vents, 2);
+    assert.strictEqual(bare.dest.tear, 2);
+    assert.ok(bare.dest.public >= 1 && bare.dest.private >= 1);
+    assert.strictEqual(bare.feels.tear.total, 2);
+    assert.strictEqual(bare.feels.tear.lighter, 1);
+    assert.ok(bare.moods.annoyed.checkins >= 1);
+    const seedCount = bare.daily.reduce((a, d) => a + d.notes, 0);
+    assert.ok(seedCount < 30, '初始内容不应计入');
+
+    await q(`CREATE TABLE event_log (id BIGINT AUTO_INCREMENT PRIMARY KEY, userId VARCHAR(64) NULL, channel VARCHAR(64) NULL,
+      event VARCHAR(64) NOT NULL, props JSON NULL, ua VARCHAR(256) NULL, ip VARCHAR(64) NULL,
+      createTime DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), updateTime DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6))`);
+    const log = (userId: string, event: string, props: any = {}) =>
+      q('INSERT INTO event_log (userId, event, props) VALUES (?, ?, ?)', [userId, event, JSON.stringify(props)]);
+    await log('1', 'treehole_view', { page: 'home' });
+    await log('1', 'treehole_view', { page: 'home' });
+    await log('2', 'treehole_view', { page: 'home' });
+    await log('guest:1.2.3.4', 'treehole_view', { page: 'home' });
+    await log('boss', 'treehole_view', { page: 'home' });
+    // 只打开过审核台的人不算来访
+    await log('9', 'treehole_view', { page: 'admin' });
+    await log('1', 'treehole_feed_view', { tab: 'foryou' });
+    await log('2', 'treehole_feed_view', { tab: 'now' });
+    await log('1', 'treehole_compose_open', { from: 'button' });
+    await log('1', 'treehole_compose_done', { dest: 'tear' });
+    await log('1', 'treehole_note_open', { why: 'same' });
+    await log('2', 'treehole_note_open', {});
+    await log('guest:1.2.3.4', 'treehole_login_gate', { action: 'react' });
+    await log('1', 'practice_start', {});
+    await q("INSERT INTO event_log (userId, event, props, createTime) VALUES ('2', 'treehole_view', '{}', DATE_SUB(NOW(), INTERVAL 2 DAY))");
+    svc.internalUserIds = ['boss'];
+    const stats = await svc.adminStats(7);
+    assert.strictEqual(stats.eventsReady, true);
+    assert.strictEqual(stats.visitors, 3);
+    assert.strictEqual(stats.returning, 1);
+    assert.strictEqual(stats.daily[stats.daily.length - 1].visitors, 3);
+    assert.deepStrictEqual(stats.tabs, { foryou: 1, now: 1 });
+    assert.deepStrictEqual(stats.opensByWhy, { same: 1, none: 1 });
+    assert.deepStrictEqual(stats.gates, { react: 1 });
+    assert.ok(stats.events.every(e => e.event.startsWith('treehole_')));
+    const step = (event: string) => stats.funnel.find(f => f.event === event)!.users;
+    assert.strictEqual(step('treehole_view'), 3);
+    assert.strictEqual(step('treehole_compose_open'), 1);
+    assert.strictEqual(step('treehole_compose_done'), 1);
+    assert.strictEqual(step('treehole_feel'), 0);
+
+    const { rows } = await svc.adminExport(7);
+    assert.strictEqual(rows.length, 13);
+    assert.ok(rows.every(r => !/^\d|guest:|boss/.test(r.user)));
+    const mineRows = rows.filter(r => r.user === rows.find(x => x.event === 'treehole_compose_open')!.user);
+    assert.strictEqual(mineRows.length, 6);
+    assert.ok(rows.some(r => r.user.startsWith('g_')));
+    svc.internalUserIds = [];
+  });
+
   it('本人删除：从墙上拿掉，库里留痕', async () => {
     assert.deepStrictEqual(await svc.removeNote('2', noteId), { ok: false });
     assert.deepStrictEqual(await svc.removeNote('1', noteId), { ok: true });
