@@ -175,7 +175,7 @@ describe('消息中心（真 MySQL）', function () {
     });
     const noteId = Number(r.note?.id ?? r.id);
     assert.ok(noteId > 0, '写纸条应返回 id');
-    await th.comment(E, 'user', { noteId, content: '我也是，十月底才开始有面试' });
+    await th.comment(E, { noteId, content: '我也是，十月底才开始有面试' });
     const u = await notice.unread(D);
     assert.strictEqual(u.reply, 1);
     const { items } = await notice.list(D, {});
