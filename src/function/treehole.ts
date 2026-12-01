@@ -36,14 +36,15 @@ export class TreeholeHTTPService {
   @Inject()
   metricsService: MetricsService;
 
-  private async user(): Promise<{ userId?: string; role?: string } | null> {
+  private async user(): Promise<{ userId?: string } | null> {
     return resolveUserInfo(this.ctx, this.redisService);
   }
 
-  private async mustUser(): Promise<{ userId: string; role?: string }> {
+  // 面向用户的接口只认「是谁」，不看角色：用户端没有管理员这回事
+  private async mustUser(): Promise<{ userId: string }> {
     const info = await this.user();
     if (!info?.userId) throw R.unauthorizedError('登录后才能在树洞里写和回应');
-    return { userId: String(info.userId), role: info.role };
+    return { userId: String(info.userId) };
   }
 
   private track(
@@ -67,10 +68,7 @@ export class TreeholeHTTPService {
     const data = await this.treeholeService.home(
       info?.userId ? String(info.userId) : undefined
     );
-    return {
-      success: true,
-      data: { ...data, isAdmin: info?.role === 'admin' },
-    };
+    return { success: true, data };
   }
 
   /** 导航上的小圆点：只查未读数，全站页头都会调，保持最轻 */
@@ -136,12 +134,8 @@ export class TreeholeHTTPService {
   })
   @NoAuth()
   async note(@Query('id') id: string) {
-    const { userId, role } = await this.mustUser();
-    const data = await this.treeholeService.detail(
-      Number(id),
-      userId,
-      role === 'admin'
-    );
+    const { userId } = await this.mustUser();
+    const data = await this.treeholeService.detail(Number(id), userId);
     return { success: true, data };
   }
 
@@ -318,8 +312,8 @@ export class TreeholeHTTPService {
   })
   @NoAuth()
   async commentCreate(@Body(ALL) body: any) {
-    const { userId, role } = await this.mustUser();
-    const data = await this.treeholeService.comment(userId, role, body || {});
+    const { userId } = await this.mustUser();
+    const data = await this.treeholeService.comment(userId, body || {});
     this.track(userId, 'treehole_comment', {
       noteId: body?.noteId,
       held: data.held,
@@ -400,7 +394,7 @@ export class TreeholeHTTPService {
     return { success: true, data };
   }
 
-  // ---- 审核台（管理员） ----
+  // ---- 以下接口只给管理后台（front-end-journey-manager 的「校招树洞」页）用，用户端不调 ----
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '审核队列与健康指标',
@@ -469,6 +463,38 @@ export class TreeholeHTTPService {
   async adminSeeds(@Body(ALL) body: { hidden?: boolean }) {
     await assertAdmin(this.ctx, this.redisService);
     const data = await this.treeholeService.adminSeeds(body?.hidden !== false);
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '管理后台看一张纸条（含没公开的）',
+    functionName: 'treeholeAdminNote',
+    name: 'treeholeAdminNote',
+    path: '/treehole/admin/note',
+    method: 'get',
+  })
+  @NoAuth()
+  async adminNote(@Query('id') id: string) {
+    await assertAdmin(this.ctx, this.redisService);
+    const data = await this.treeholeService.adminNote(Number(id));
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '以「树洞管理员」的身份回一张纸条',
+    functionName: 'treeholeAdminReply',
+    name: 'treeholeAdminReply',
+    path: '/treehole/admin/reply',
+    method: 'post',
+  })
+  @NoAuth()
+  async adminReply(@Body(ALL) body: any) {
+    await assertAdmin(this.ctx, this.redisService);
+    const info = await this.user();
+    const data = await this.treeholeService.adminReply(
+      String(info?.userId || ''),
+      body || {}
+    );
     return { success: true, data };
   }
 }

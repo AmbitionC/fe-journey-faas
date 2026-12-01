@@ -62,6 +62,9 @@ export const HELP_CARD = {
   urgent: '如果已经有具体的打算，或身边有危险的东西，请马上打 110 或 120。',
 };
 
+/** 管理后台里处理树洞的那一页。告警邮件里给这个链接；用户端没有审核入口 */
+const ADMIN_URL = 'https://front-end-journey-manager.vercel.app/treehole';
+
 @Provide()
 export class TreeholeService {
   @Inject()
@@ -201,9 +204,9 @@ export class TreeholeService {
         text.slice(0, 600),
         '',
         v.crisis
-          ? '这条内容没有公开，作者已经看到求助卡片。请到审核台确认，必要时联系本人。'
-          : '这条内容暂时只有作者自己能看到，请到审核台放出或保持不公开。',
-        '审核台：https://www.agent-journey.cn/treehole/admin',
+          ? '这条内容没有公开，作者已经看到求助卡片。请到管理后台确认，必要时联系本人。'
+          : '这条内容暂时只有作者自己能看到，请到管理后台放出或保持不公开。',
+        `管理后台：${ADMIN_URL}`,
       ].join('\n')
     ).catch(() => undefined);
   }
@@ -298,9 +301,9 @@ export class TreeholeService {
     };
   }
 
-  async detail(id: number, userId: string, isAdmin: boolean) {
+  async detail(id: number, userId: string) {
     const store = await this.ready();
-    const d = await store.noteDetail(id, userId, isAdmin);
+    const d = await store.noteDetail(id, userId);
     if (!d) throw R.error('这张纸条不在了，或者只有洞主自己能看');
     const crisis =
       d.note.mine && (d.risk === 'crisis2' || d.risk === 'crisis3');
@@ -569,7 +572,7 @@ export class TreeholeService {
           '',
           text.slice(0, 600),
           '',
-          '作者已经看到求助卡片。审核台：https://www.agent-journey.cn/treehole/admin',
+          `作者已经看到求助卡片。管理后台：${ADMIN_URL}`,
         ].join('\n')
       ).catch(() => undefined);
     }
@@ -670,11 +673,7 @@ export class TreeholeService {
     return { on: r.on };
   }
 
-  async comment(
-    userId: string,
-    role: string | undefined,
-    body: { noteId?: unknown; content?: unknown }
-  ) {
+  async comment(userId: string, body: { noteId?: unknown; content?: unknown }) {
     const store = await this.ready();
     const row = await store.noteRow(Number(body.noteId));
     if (
@@ -686,8 +685,7 @@ export class TreeholeService {
     )
       throw R.error('这张纸条不在了');
     const isOwner = String(row.user_id) === String(userId);
-    const isAdmin = role === 'admin' && !isOwner;
-    if (row.reply_mode === 'quiet' && !isAdmin)
+    if (row.reply_mode === 'quiet')
       throw R.error('洞主只想说出来，这张纸条不收评论。可以点一个回应');
     const max =
       row.reply_mode === 'advice'
@@ -695,7 +693,7 @@ export class TreeholeService {
         : LIMITS.commentHugMax;
     const raw = cleanText(body.content, 1000);
     if (raw.length < 1) throw R.error('写点什么再发');
-    if (raw.length > max && !isAdmin)
+    if (raw.length > max)
       throw R.error(
         row.reply_mode === 'advice'
           ? `评论最多 ${max} 个字`
@@ -717,7 +715,7 @@ export class TreeholeService {
       risk: v.risk,
       riskNote: v.note,
       isOwner,
-      isAdmin,
+      isAdmin: false,
     });
     this.alertFor('评论', v, id, raw);
     if (v.status === 'approved' && !isOwner) {
@@ -725,7 +723,7 @@ export class TreeholeService {
         String(row.user_id),
         'comment',
         Number(row.id),
-        isAdmin ? '树洞管理员回了你的纸条' : '有人回了你的纸条'
+        '有人回了你的纸条'
       );
     }
     return {
@@ -758,7 +756,7 @@ export class TreeholeService {
             targetType === 'note' ? '纸条' : '评论'
           } #${targetId} 被举报，累计 ${r.count} 人。`,
           `原因：${reason}`,
-          '审核台：https://www.agent-journey.cn/treehole/admin',
+          `管理后台：${ADMIN_URL}`,
         ].join('\n')
       ).catch(() => undefined);
     }
@@ -796,13 +794,22 @@ export class TreeholeService {
       store.adminQueue(),
       store.adminOverview(),
     ]);
-    return { ...queue, overview };
+    return { ...queue, overview, moodLabels: this.moodLabels() };
   }
 
-  /** 审核台「数据」：近 N 天的行为和内容数据，内部账号不算 */
+  /** 状态的名字跟着后端走，管理后台不用自己再抄一份 */
+  private moodLabels(): Record<string, string> {
+    return Object.fromEntries(MOODS.map(m => [m.id, m.label]));
+  }
+
+  /** 管理后台「数据」：近 N 天的行为和内容数据，内部账号不算 */
   async adminStats(days: unknown) {
     const store = await this.ready();
-    return store.adminStats(Number(days) || 7, this.internalUserIds || []);
+    const stats = await store.adminStats(
+      Number(days) || 7,
+      this.internalUserIds || []
+    );
+    return { ...stats, moodLabels: this.moodLabels() };
   }
 
   /**
@@ -870,6 +877,53 @@ export class TreeholeService {
   async adminSeeds(hidden: boolean) {
     const store = await this.ready();
     return { changed: await store.setSeedsHidden(hidden) };
+  }
+
+  /** 管理后台看一张纸条：没公开的、被折叠的也能看，带上评论和后续 */
+  async adminNote(id: number) {
+    const store = await this.ready();
+    const d = await store.noteDetail(id, undefined, true);
+    if (!d) throw R.error('没有这张纸条');
+    return d;
+  }
+
+  /**
+   * 以「树洞管理员」的身份回一张纸条。只能从管理后台回，不占评论限额、不过机审，
+   * 「只想说出来」的纸条也能回（常见用法是危机内容之后的一句关照）。
+   */
+  async adminReply(
+    adminId: string,
+    body: { noteId?: unknown; content?: unknown }
+  ) {
+    const store = await this.ready();
+    const row = await store.noteRow(Number(body.noteId));
+    if (
+      !row ||
+      row.parent_id ||
+      row.status !== 'approved' ||
+      row.visibility !== 'public'
+    )
+      throw R.error('这张纸条没有公开，回了洞主也看不到');
+    const raw = cleanText(body.content, 1000);
+    if (raw.length < 1) throw R.error('写点什么再发');
+    const id = await store.addComment({
+      noteId: Number(row.id),
+      userId: adminId || 'admin',
+      alias: '树洞管理员',
+      content: raw,
+      rawContent: raw,
+      status: 'approved',
+      risk: 'none',
+      isOwner: false,
+      isAdmin: true,
+    });
+    await store.notify(
+      String(row.user_id),
+      'comment',
+      Number(row.id),
+      '树洞管理员回了你的纸条'
+    );
+    return { id };
   }
 }
 
