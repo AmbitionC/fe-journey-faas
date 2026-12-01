@@ -548,6 +548,45 @@ export function payCode(orderNo: string): string {
   return orderNo.slice(-6);
 }
 
+/**
+ * 不计入经营统计的「内部账号」（2026-12-01 owner：「以后我的账号都不纳入统计」）。
+ * = GROWTH_INTERNAL_USER_IDS（手机号，增长复盘已在用的同一份名单）∪ user 表里 role=admin 的 id 与手机号。
+ * mcp_order / mcp_event / mcp_account 的 user_id 可能是 user.id 也可能是手机号，两种都收进来。
+ * user 表不存在（单测临时库）或查询失败时只用环境变量那份；结果缓存 5 分钟。
+ */
+let internalCache: { at: number; ids: string[] } | null = null;
+export async function internalUserIds(q: QueryFn, nowMs = Date.now()): Promise<string[]> {
+  const useCache = process.env.NODE_ENV !== 'unittest';
+  if (useCache && internalCache && nowMs - internalCache.at < 5 * 60 * 1000) return internalCache.ids;
+  const ids = new Set(
+    (process.env.GROWTH_INTERNAL_USER_IDS || '')
+      .split(',')
+      .map(x => x.trim())
+      .filter(Boolean)
+  );
+  try {
+    const rows: any[] =
+      (await q("SELECT id, phoneNumber FROM `user` WHERE role = 'admin'")) || [];
+    for (const r of rows) {
+      if (r.id !== null && r.id !== undefined && r.id !== '') ids.add(String(r.id));
+      if (r.phoneNumber) ids.add(String(r.phoneNumber));
+    }
+  } catch {
+    /* 没有 user 表：只用环境变量 */
+  }
+  internalCache = { at: nowMs, ids: [...ids] };
+  return internalCache.ids;
+}
+/** 测试用：清掉内部账号缓存。 */
+export function resetInternalUserIdsCache() {
+  internalCache = null;
+}
+/** ` AND <col> NOT IN (?,…)` + 参数；名单为空时返回空串。 */
+export function notInternal(col: string, ids: string[]): { sql: string; params: string[] } {
+  if (!ids.length) return { sql: '', params: [] };
+  return { sql: ` AND ${col} NOT IN (${ids.map(() => '?').join(',')})`, params: ids };
+}
+
 export class BillingStore {
   private schemaReady: Promise<void> | null = null;
 
@@ -1192,11 +1231,13 @@ export class BillingStore {
    */
   async paidMemberCount(): Promise<number> {
     await this.ensureSchema();
+    const ni = notInternal('m.user_id', await internalUserIds(this.q));
     const rows = await this.q(
       'SELECT COUNT(DISTINCT m.user_id) n FROM mcp_order m ' +
         'LEFT JOIN `user` u ON (u.id = m.user_id OR u.phoneNumber = m.user_id) ' +
         "WHERE m.status = 'paid' AND m.sku <> 'pay_test' AND m.sku NOT LIKE 'pack%' " +
-        "AND (u.role IS NULL OR u.role <> 'admin')"
+        `AND (u.role IS NULL OR u.role <> 'admin')${ni.sql}`,
+      ni.params
     );
     return Number(rows?.[0]?.n) || 0;
   }
@@ -1207,16 +1248,20 @@ export class BillingStore {
     const d = Math.max(1, Math.min(180, Math.floor(days)));
     const one = async (sql: string, params: any[] = []) =>
       (await this.q(sql, params))?.[0] || {};
+    // 内部账号（owner 自己、管理员）的账户与订单都不进看板
+    const ni = notInternal('user_id', await internalUserIds(this.q));
     const users = await one(
       'SELECT COUNT(*) total, SUM(tier_expire_at IS NOT NULL AND tier_expire_at > NOW()) paying, ' +
-        'SUM(points) points_outstanding FROM mcp_account'
+        `SUM(points) points_outstanding FROM mcp_account WHERE 1 = 1${ni.sql}`,
+      ni.params
     );
     const revenue = await one(
-      "SELECT COALESCE(SUM(amount_cents),0) paid_cents, COUNT(*) paid_orders FROM mcp_order WHERE status = 'paid' AND sku <> 'pay_test' AND paid_at >= DATE_SUB(NOW(), INTERVAL ? DAY)",
-      [d]
+      `SELECT COALESCE(SUM(amount_cents),0) paid_cents, COUNT(*) paid_orders FROM mcp_order WHERE status = 'paid' AND sku <> 'pay_test' AND paid_at >= DATE_SUB(NOW(), INTERVAL ? DAY)${ni.sql}`,
+      [d, ...ni.params]
     );
     const revenueMonth = await one(
-      "SELECT COALESCE(SUM(amount_cents),0) paid_cents, COUNT(*) paid_orders FROM mcp_order WHERE status = 'paid' AND sku <> 'pay_test' AND paid_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
+      `SELECT COALESCE(SUM(amount_cents),0) paid_cents, COUNT(*) paid_orders FROM mcp_order WHERE status = 'paid' AND sku <> 'pay_test' AND paid_at >= DATE_FORMAT(NOW(), '%Y-%m-01')${ni.sql}`,
+      ni.params
     );
     const pending = await one(
       "SELECT COUNT(*) n, COALESCE(SUM(amount_cents),0) cents FROM mcp_order WHERE status = 'self_reported'"

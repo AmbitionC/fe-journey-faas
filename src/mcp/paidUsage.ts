@@ -1,4 +1,5 @@
 import type { QueryFn } from './store';
+import { internalUserIds, notInternal } from './billing';
 import { errKind } from './usage';
 
 /**
@@ -170,6 +171,7 @@ export function entitlement(p: {
 
 export async function paidUsage(q: QueryFn, days = 30, nowMs = Date.now()) {
   const d = Math.max(1, Math.min(180, Math.floor(days)));
+  const ni = notInternal('m.user_id', await internalUserIds(q));
   const payers: any[] =
     (await q(
       'SELECT m.user_id, MIN(m.paid_at) first_paid, MAX(m.paid_at) last_paid, COUNT(*) orders, ' +
@@ -177,7 +179,8 @@ export async function paidUsage(q: QueryFn, days = 30, nowMs = Date.now()) {
         // 账户 id 有的是 user.id，有的就是手机号（短信登录），两种都对一下
         'MAX(u.phoneNumber) phone FROM mcp_order m LEFT JOIN `user` u ON (u.id = m.user_id OR u.phoneNumber = m.user_id) ' +
         "WHERE m.status = 'paid' AND m.sku <> 'pay_test' AND (u.role IS NULL OR u.role <> 'admin') " +
-        'GROUP BY m.user_id ORDER BY first_paid'
+        `${ni.sql.trim()} GROUP BY m.user_id ORDER BY first_paid`,
+      ni.params
     )) || [];
   const [grantedRow] =
     (await q(
