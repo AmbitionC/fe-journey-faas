@@ -9,8 +9,8 @@ import {
   ViewerState,
   aliasFor,
   fieldOf,
+  LEGACY_MOODS,
   isMood,
-  questionById,
   rankFeed,
   reactionsFor,
   recommendFeed,
@@ -32,6 +32,8 @@ export interface NoteRow {
   user_id: string;
   alias: string;
   mood: Mood;
+  /** 自己写的状态（mood = custom 时才有） */
+  mood_text: string | null;
   content: string;
   reply_mode: ReplyMode;
   visibility: 'public' | 'private';
@@ -56,10 +58,11 @@ export interface NoteView {
   id: number;
   alias: string;
   mood: Mood;
+  /** 自己写的状态，只有 mood = custom 时有 */
+  moodText: string | null;
   content: string;
   replyMode: ReplyMode;
   tag: string | null;
-  question: { id: string; text: string } | null;
   /** 发布时间（秒）。前端只显示「刚刚 / 今天 / 这几天」这种模糊时间 */
   time: number;
   reactionTypes: ReactionType[];
@@ -70,7 +73,7 @@ export interface NoteView {
   hasIris: boolean;
   comforted: boolean;
   mine: boolean;
-  /** 「给你」里这张为什么排在前面（和你一样 / 同方向 / 后来有转机 / 还没人回应 / 深夜） */
+  /** 按状态排的时候这张为什么排在前面（和你同一步 / 同方向 / 后来有转机 / 还没人回应） */
   why?: RecWhy;
   /** 只有本人能看到自己纸条的状态 */
   status?: NoteRow['status'];
@@ -89,7 +92,7 @@ export interface CommentView {
   status?: string;
 }
 
-const NOTE_COLS = `id, user_id, alias, mood, content, reply_mode, visibility, status, risk, risk_note, tag, question_id,
+const NOTE_COLS = `id, user_id, alias, mood, mood_text, content, reply_mode, visibility, status, risk, risk_note, tag, question_id,
   parent_id, want_iris, iris_reply, UNIX_TIMESTAMP(iris_at) AS iris_ts, feel, comforted, is_seed, seed_reacts,
   UNIX_TIMESTAMP(publish_at) AS ts, TIMESTAMPDIFF(MINUTE, publish_at, NOW()) AS age_min`;
 
@@ -143,6 +146,17 @@ export interface AdminStats {
 
 export class TreeholeStore {
   private schemaReady: Promise<void> | null = null;
+
+  /** 每条通知同时转给全站消息中心（铃铛）；由 TreeholeService 挂上，单测里不挂 */
+  onNotify:
+    | ((
+        userId: string,
+        kind: string,
+        noteId: number,
+        text: string,
+        excerpt: string
+      ) => Promise<void>)
+    | null = null;
 
   constructor(private q: QueryFn) {}
 
@@ -257,6 +271,7 @@ export class TreeholeStore {
           feel VARCHAR(10) NULL,
           created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
         ) DEFAULT CHARSET=utf8mb4`);
+        await this.migrateMoods();
       })().then(
         () => undefined,
         e => {
@@ -268,23 +283,116 @@ export class TreeholeStore {
     return this.schemaReady;
   }
 
+  /**
+   * 2026-12 状态改版：加上「自己写的状态」那一列，把库里旧的八种心情换成现在的状态。
+   * 每次冷启动都会走到这里，所以每一步都要能重复执行。
+   */
+  private async migrateMoods(): Promise<void> {
+    for (const table of ['treehole_note', 'treehole_checkin']) {
+      const cols = (await this.q(
+        `SHOW COLUMNS FROM ${table} LIKE 'mood_text'`
+      )) as any[];
+      if (!cols.length)
+        await this.q(
+          `ALTER TABLE ${table} ADD COLUMN mood_text VARCHAR(32) NULL AFTER mood`
+        );
+    }
+    for (const [old, next] of Object.entries(LEGACY_MOODS)) {
+      for (const table of ['treehole_note', 'treehole_checkin'])
+        await this.q(
+          `UPDATE ${table} SET mood = ?, mood_text = ? WHERE mood = ?`,
+          [next.mood, next.text || null, old]
+        );
+      await this.q('UPDATE treehole_vent SET mood = ? WHERE mood = ?', [
+        next.mood,
+        old,
+      ]);
+    }
+  }
+
   // ---------- 初始内容 ----------
 
   /**
    * 幂等写入初始内容：按 seed_key 判重，只补库里没有的。时间以写入那一刻为基准，
    * offsetMin 为负是「过去」，为正是之后才到点出现的（墙不会停更）。返回本次新写入的张数。
+   *
+   * 换了一批初始内容时（key 不在这一版里的），旧的那些撤掉；但有真人回应或评论过的留着，
+   * 不让别人点过、回过的纸条凭空消失。例外：正文和这一版某一张一模一样的旧纸条也撤
+   * （那是两批 key 撞上时被换过正文的，留着就是墙上两张一样的，评论还对不上）。
    */
   async seedMissing(seeds: SeedNote[]): Promise<number> {
     await this.ensureSchema();
+    const rows = (await this.q(
+      'SELECT id, seed_key, content, parent_id, status FROM treehole_note WHERE is_seed = 1'
+    )) as any[];
+    // 管理后台把初始内容整体下架之后，新补进来的也保持下架
+    const shown = rows.filter(r => String(r.status) !== 'removed');
+    const allHidden =
+      shown.length > 0 && shown.every(r => String(r.status) === 'hidden');
+    const keep = new Set<string>();
+    for (const s of seeds) {
+      keep.add(s.key);
+      if (s.followup) keep.add(`${s.key}:f`);
+    }
+    const stale = rows
+      .filter(r => !r.parent_id && !keep.has(String(r.seed_key)))
+      .map(r => num(r.id));
+    const retired = new Set<number>();
+    if (stale.length) {
+      const touched = new Set<number>(
+        (
+          (await this.q(
+            `SELECT note_id FROM treehole_reaction WHERE note_id IN (${marks(
+              stale.length
+            )})
+             UNION SELECT note_id FROM treehole_comment WHERE is_seed = 0 AND note_id IN (${marks(
+               stale.length
+             )})`,
+            [...stale, ...stale]
+          )) as any[]
+        ).map(r => num(r.note_id))
+      );
+      const gone = stale.filter(id => !touched.has(id));
+      // 留下来的里面，正文和这一版撞了的：从墙上拿掉（库里留痕，真人的回应还在）
+      const current = new Set(seeds.map(x => x.content));
+      const dup = rows
+        .filter(
+          r =>
+            touched.has(num(r.id)) &&
+            String(r.status) !== 'removed' &&
+            current.has(String(r.content))
+        )
+        .map(r => num(r.id));
+      if (dup.length)
+        await this.q(
+          `UPDATE treehole_note SET status = 'removed' WHERE is_seed = 1 AND (id IN (${marks(
+            dup.length
+          )}) OR parent_id IN (${marks(dup.length)}))`,
+          [...dup, ...dup]
+        );
+      if (gone.length) {
+        await this.q(
+          `DELETE FROM treehole_comment WHERE is_seed = 1 AND note_id IN (${marks(
+            gone.length
+          )})`,
+          gone
+        );
+        await this.q(
+          `DELETE FROM treehole_note WHERE is_seed = 1 AND (id IN (${marks(
+            gone.length
+          )}) OR parent_id IN (${marks(gone.length)}))`,
+          [...gone, ...gone]
+        );
+        gone.forEach(id => retired.add(id));
+      }
+    }
     const existing = new Map<string, { id: number; content: string }>(
-      (
-        (await this.q(
-          'SELECT id, seed_key, content FROM treehole_note WHERE is_seed = 1'
-        )) as any[]
-      ).map(r => [
-        String(r.seed_key),
-        { id: num(r.id), content: String(r.content) },
-      ])
+      rows
+        .filter(r => !retired.has(num(r.id)) && !retired.has(num(r.parent_id)))
+        .map(r => [
+          String(r.seed_key),
+          { id: num(r.id), content: String(r.content) },
+        ])
     );
     const have = new Set(existing.keys());
     // 文案改过的（比如去掉段末句号）同步到已经写进库的那一份，状态和时间都不动
@@ -313,7 +421,7 @@ export class TreeholeStore {
       if (have.has(s.key)) continue;
       const r = await this.q(
         `INSERT IGNORE INTO treehole_note
-          (user_id, alias, mood, content, reply_mode, tag, question_id, want_iris, iris_reply, iris_at,
+          (user_id, alias, mood, mood_text, content, reply_mode, tag, want_iris, iris_reply, iris_at,
            is_seed, seed_key, seed_reacts, publish_at, created_at)
          VALUES ('seed', ?, ?, ?, ?, ?, ?, ?, ?, ${
            s.iris ? 'DATE_ADD(NOW(), INTERVAL ? MINUTE)' : 'NULL'
@@ -322,10 +430,10 @@ export class TreeholeStore {
         [
           aliasFor(`seed:${s.key}`),
           s.mood,
+          s.mood === 'custom' ? s.moodText || null : null,
           s.content,
           s.mode,
           s.tag || null,
-          s.q || null,
           s.iris ? 1 : 0,
           s.iris || null,
           ...(s.iris ? [s.offsetMin + 1] : []),
@@ -360,7 +468,7 @@ export class TreeholeStore {
            VALUES ('seed', ?, ?, ?, 'quiet', ?, 0, 1, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
           [
             aliasFor(`seed:${s.key}`),
-            s.followup.mood || s.mood,
+            s.mood,
             s.followup.text,
             noteId,
             `${s.key}:f`,
@@ -370,6 +478,7 @@ export class TreeholeStore {
         );
       }
     }
+    if (allHidden && added) await this.setSeedsHidden(true);
     return added;
   }
 
@@ -390,21 +499,39 @@ export class TreeholeStore {
 
   // ---------- 签到 ----------
 
-  async checkin(userId: string, day: string, mood: Mood): Promise<void> {
+  async checkin(
+    userId: string,
+    day: string,
+    mood: Mood,
+    text: string | null = null
+  ): Promise<void> {
     await this.ensureSchema();
     await this.q(
-      'INSERT INTO treehole_checkin (user_id, day, mood) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE mood = VALUES(mood)',
-      [userId, day, mood]
+      'INSERT INTO treehole_checkin (user_id, day, mood, mood_text) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE mood = VALUES(mood), mood_text = VALUES(mood_text)',
+      [userId, day, mood, mood === 'custom' ? text : null]
     );
   }
 
-  async myCheckin(userId: string, day: string): Promise<Mood | null> {
+  /**
+   * 这个人选的状态：今天选过就是今天的；今天还没选，带上两周内最近一次选的，
+   * 页面用它问一句「还在这一步吗」。
+   */
+  async myStage(
+    userId: string,
+    today: string
+  ): Promise<{ mood: Mood; text: string | null; today: boolean } | null> {
     await this.ensureSchema();
     const rows = (await this.q(
-      'SELECT mood FROM treehole_checkin WHERE user_id = ? AND day = ? LIMIT 1',
-      [userId, day]
+      'SELECT mood, mood_text, day FROM treehole_checkin WHERE user_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY) ORDER BY day DESC LIMIT 1',
+      [userId]
     )) as any[];
-    return rows[0]?.mood || null;
+    const r = rows[0];
+    if (!r || !isMood(r.mood)) return null;
+    return {
+      mood: r.mood,
+      text: r.mood === 'custom' ? r.mood_text || null : null,
+      today: String(r.day) === today,
+    };
   }
 
   /** 最近 7 天每种心情出现了多少次（墙上的纸条 + 签到 + 撕掉的）。 */
@@ -451,6 +578,7 @@ export class TreeholeStore {
     userId: string;
     alias: string;
     mood: Mood;
+    moodText?: string | null;
     content: string;
     rawContent: string;
     replyMode: ReplyMode;
@@ -459,20 +587,20 @@ export class TreeholeStore {
     risk: Risk;
     riskNote?: string;
     tag?: string | null;
-    questionId?: string | null;
     parentId?: number | null;
     wantIris: boolean;
   }): Promise<number> {
     await this.ensureSchema();
     const r = await this.q(
       `INSERT INTO treehole_note
-        (user_id, alias, mood, content, raw_content, reply_mode, visibility, status, risk, risk_note, tag, question_id,
+        (user_id, alias, mood, mood_text, content, raw_content, reply_mode, visibility, status, risk, risk_note, tag,
          parent_id, want_iris, publish_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         p.userId,
         p.alias,
         p.mood,
+        p.mood === 'custom' ? p.moodText || null : null,
         p.content,
         p.rawContent === p.content ? null : p.rawContent,
         p.replyMode,
@@ -481,7 +609,6 @@ export class TreeholeStore {
         p.risk,
         p.riskNote ? p.riskNote.slice(0, 255) : null,
         p.tag || null,
-        p.questionId || null,
         p.parentId || null,
         p.wantIris ? 1 : 0,
       ]
@@ -605,10 +732,10 @@ export class TreeholeStore {
         id,
         alias: r.alias,
         mood: r.mood,
+        moodText: r.mood === 'custom' ? r.mood_text || null : null,
         content: r.content,
         replyMode: r.reply_mode,
         tag: r.tag,
-        question: questionById(r.question_id),
         time: num(r.ts),
         reactionTypes: types,
         reactions,
@@ -629,48 +756,42 @@ export class TreeholeStore {
   }
 
   /**
-   * 信息流。tab：now 此刻 / question 今晚一问 / same 同病相怜（按心情）/ good 好消息。
-   * 量小：取最近 300 张在内存里排序再分页，「此刻」用 rankFeed，其余按时间倒序。
+   * 信息流。只有两种看法：
+   * - stage：和看的人走到同一步的排在前面，相邻的一步其次，后面仍然是全部纸条，不会看空；
+   * - all：全部纸条，按新旧排，没人接住的真实纸条顶在前面。
+   * 量小：取最近 300 张在内存里排序再分页。
    */
   async feed(p: {
-    tab: 'foryou' | 'now' | 'question' | 'same' | 'good';
-    mood?: string;
-    questionId?: string;
+    tab: 'stage' | 'all';
     viewerId?: string;
-    /** 「给你」按这个状态排 */
+    /** stage 按这个状态排 */
     state?: ViewerState;
     offset?: number;
     limit?: number;
-  }): Promise<{ items: NoteView[]; total: number; hasMore: boolean }> {
+  }): Promise<{
+    items: NoteView[];
+    total: number;
+    hasMore: boolean;
+    /** stage：墙上和看的人同一步的纸条一共多少张 */
+    sameCount?: number;
+  }> {
     await this.ensureSchema();
-    const where = [PUBLIC_WHERE, 'parent_id IS NULL'];
-    const params: any[] = [];
-    if (p.tab === 'good') where.push("mood = 'good'");
-    else if (p.tab === 'same' && p.mood) {
-      where.push('mood = ?');
-      params.push(p.mood);
-    } else if (p.tab === 'question') {
-      where.push('question_id = ?');
-      params.push(p.questionId || '');
-    }
     const rows = (await this.q(
-      `SELECT ${NOTE_COLS} FROM treehole_note WHERE ${where.join(
-        ' AND '
-      )} ORDER BY publish_at DESC, id DESC LIMIT 300`,
-      params
+      `SELECT ${NOTE_COLS} FROM treehole_note WHERE ${PUBLIC_WHERE} AND parent_id IS NULL
+       ORDER BY publish_at DESC, id DESC LIMIT 300`
     )) as NoteRow[];
     let ordered = rows;
     const whys = new Map<number, RecWhy>();
-    if ((p.tab === 'now' || p.tab === 'foryou') && rows.length) {
+    const byStage = p.tab === 'stage';
+    if (rows.length) {
       const ids = rows.map(r => num(r.id));
-      const foryou = p.tab === 'foryou';
       const [reacts, comments, followups, mine] = await Promise.all([
         this.reactionCounts(ids),
         this.commentCounts(ids, true),
-        foryou
+        byStage
           ? this.followupCounts(ids)
           : Promise.resolve(new Map<number, number>()),
-        foryou
+        byStage
           ? this.myReactions(ids, p.viewerId)
           : Promise.resolve(new Map<number, ReactionType[]>()),
       ]);
@@ -693,7 +814,7 @@ export class TreeholeStore {
           row: r,
         };
       });
-      if (foryou) {
+      if (byStage) {
         const ranked = recommendFeed(inputs, p.state || {});
         ordered = ranked.map(x => x.row.row);
         for (const x of ranked) if (x.why) whys.set(x.row.id, x.why);
@@ -707,59 +828,46 @@ export class TreeholeStore {
       const why = whys.get(item.id);
       if (why) item.why = why;
     }
+    const stage = p.state?.mood;
     return {
       items,
       total: ordered.length,
       hasMore: offset + limit < ordered.length,
+      sameCount:
+        byStage && stage && stage !== 'custom'
+          ? rows.filter(r => r.mood === stage).length
+          : undefined,
     };
   }
 
   /**
-   * 看的人现在的状态，只用 ta 自己在树洞里留下的东西：
-   * 今天签到的心情，没有就取三天内最近一次签到、再没有取七天内最近写的纸条；
-   * 最近一次写完说「还是堵着」，或者近五次签到里有三次以上是低落的心情，算「堵着」；
-   * 方向取最近一张带身份标签的纸条。
+   * 看的人除了「走到哪一步」之外的状态，只用 ta 自己在树洞里留下的东西：
+   * 最近一次写完说「还是堵着」算「堵着」；方向取最近一张带身份标签的纸条。
    */
-  async viewerState(userId: string, today: string): Promise<ViewerState> {
+  async viewerExtras(
+    userId: string
+  ): Promise<Pick<ViewerState, 'stuck' | 'field'>> {
     await this.ensureSchema();
-    const [checkins, notes, vents] = await Promise.all([
+    const [notes, vents] = await Promise.all([
       this.q(
-        'SELECT mood, day, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_checkin WHERE user_id = ? ORDER BY day DESC LIMIT 5',
-        [userId]
-      ) as Promise<any[]>,
-      this.q(
-        `SELECT mood, tag, feel, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_note
+        `SELECT tag, feel, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_note
           WHERE user_id = ? AND is_seed = 0 AND status <> 'removed' ORDER BY id DESC LIMIT 5`,
         [userId]
       ) as Promise<any[]>,
       this.q(
-        'SELECT mood, feel, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_vent WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+        'SELECT feel, TIMESTAMPDIFF(MINUTE, created_at, NOW()) / 60 AS age_h FROM treehole_vent WHERE user_id = ? ORDER BY id DESC LIMIT 1',
         [userId]
       ) as Promise<any[]>,
     ]);
-    const state: ViewerState = {};
-    const first = checkins[0];
-    const note = notes.find(n => num(n.age_h) <= 168 && isMood(n.mood));
-    if (first && first.day === today && isMood(first.mood)) {
-      state.mood = first.mood;
-      state.moodFrom = 'today';
-    } else if (first && num(first.age_h) <= 72 && isMood(first.mood)) {
-      state.mood = first.mood;
-      state.moodFrom = 'recent';
-    } else if (note) {
-      state.mood = note.mood;
-      state.moodFrom = 'note';
-    }
     // 最近一次写完的感受（纸条和撕掉的里取更近的那次）
     const lastFelt = [...notes, ...vents]
       .filter(r => r.feel && num(r.age_h) <= 168)
       .sort((a, b) => num(a.age_h) - num(b.age_h))[0];
-    const lowDays = checkins.filter(c => c.mood !== 'good').length;
-    if (state.mood !== 'good')
-      state.stuck = lastFelt?.feel === 'stuck' || lowDays >= 3;
     const tagged = notes.find(n => fieldOf(n.tag));
-    if (tagged) state.field = fieldOf(tagged.tag);
-    return state;
+    return {
+      stuck: lastFelt?.feel === 'stuck',
+      field: tagged ? fieldOf(tagged.tag) : undefined,
+    };
   }
 
   /** 详情：公开的谁都能看（登录后）；没公开的只有本人。返回 null 表示看不到。 */
@@ -1077,7 +1185,9 @@ export class TreeholeStore {
     userId: string,
     kind: string,
     noteId: number,
-    text: string
+    text: string,
+    /** 铃铛里显示的那句话；不给就用纸条原文（评论会给评论内容） */
+    excerpt?: string
   ): Promise<void> {
     if (!userId || userId === 'seed') return;
     await this.ensureSchema();
@@ -1094,6 +1204,19 @@ export class TreeholeStore {
       await this.q(
         'INSERT INTO treehole_notice (user_id, kind, note_id, text) VALUES (?, ?, ?, ?)',
         [userId, kind, noteId, text.slice(0, 200)]
+      );
+    }
+    if (this.onNotify) {
+      let quote = excerpt || '';
+      if (!quote) {
+        const note = (await this.q(
+          'SELECT LEFT(content, 120) AS c FROM treehole_note WHERE id = ?',
+          [noteId]
+        ).catch(() => [])) as any[];
+        quote = note[0]?.c || '';
+      }
+      await this.onNotify(userId, kind, noteId, text, quote).catch(
+        () => undefined
       );
     }
   }
@@ -1147,7 +1270,7 @@ export class TreeholeStore {
 
   async mine(userId: string): Promise<{
     notes: NoteView[];
-    moods: { day: string; mood: Mood }[];
+    moods: { day: string; mood: Mood; text: string | null }[];
     stats: {
       notes: number;
       received: number;
@@ -1164,7 +1287,7 @@ export class TreeholeStore {
     )) as NoteRow[];
     const notes = await this.toViews(rows, userId);
     const moods = (await this.q(
-      'SELECT day, mood FROM treehole_checkin WHERE user_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 35 DAY) ORDER BY day ASC',
+      'SELECT day, mood, mood_text FROM treehole_checkin WHERE user_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 35 DAY) ORDER BY day ASC',
       [userId]
     )) as any[];
     const one = async (sql: string, params: any[]) =>
@@ -1192,7 +1315,11 @@ export class TreeholeStore {
     );
     return {
       notes,
-      moods: moods.map(m => ({ day: String(m.day), mood: m.mood })),
+      moods: moods.map(m => ({
+        day: String(m.day),
+        mood: m.mood,
+        text: m.mood === 'custom' ? m.mood_text || null : null,
+      })),
       stats: { notes: rows.length, received, sent, lighter, feels },
     };
   }
@@ -1206,7 +1333,7 @@ export class TreeholeStore {
   }> {
     await this.ensureSchema();
     const notes = (await this.q(
-      `SELECT n.id, n.user_id, n.alias, n.mood, n.content, n.raw_content, n.status, n.risk, n.risk_note,
+      `SELECT n.id, n.user_id, n.alias, n.mood, n.mood_text, n.content, n.raw_content, n.status, n.risk, n.risk_note,
               n.visibility, n.parent_id, UNIX_TIMESTAMP(n.created_at) AS ts
        FROM treehole_note n
        WHERE n.is_seed = 0 AND (n.status IN ('pending', 'hidden') OR (n.risk_note LIKE '模型不可用%' AND n.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)))
@@ -1258,6 +1385,7 @@ export class TreeholeStore {
         phone: mask(n.user_id, n.risk),
         alias: n.alias,
         mood: n.mood,
+        moodText: n.mood_text || null,
         content: n.raw_content || n.content,
         shown: n.content,
         status: n.status,

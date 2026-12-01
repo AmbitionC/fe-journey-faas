@@ -8,6 +8,7 @@ import {
   programOf,
 } from '../mcp/referral';
 import { Analytics } from '../mcp/analytics';
+import { NoticeStore } from './notice/store';
 
 /**
  * 邀请裂变的 Midway 入口（各产品共用）：
@@ -26,6 +27,7 @@ export class ReferralService {
   /** 单测可注入替身 */
   store: ReferralStore | null = null;
   analytics: Analytics | null = null;
+  notices: NoticeStore | null = null;
 
   getStore(): ReferralStore {
     if (!this.store) {
@@ -33,8 +35,28 @@ export class ReferralService {
       const q = (sql: string, params?: any[]) => ds.query(sql, params);
       this.store = new ReferralStore(q, new BillingStore(q));
       this.analytics = this.analytics || new Analytics(q);
+      this.notices = this.notices || new NoticeStore(q);
     }
     return this.store;
+  }
+
+  /** 邀请奖励到账告诉邀请人（只发 Agent Journey 这边：别的产品没有这个铃铛） */
+  private async noticeReward(r: SignupOutcome, product: string) {
+    if (r.status !== 'rewarded' || product !== 'agent') return;
+    const days = Number(r.inviterDays) || 0;
+    const points = Number(r.inviterPoints) || 0;
+    if (!days && !points) return;
+    const gain = [days ? `${days} 天会员` : '', points ? `${points} 点数` : '']
+      .filter(Boolean)
+      .join('和 ');
+    await this.notices
+      ?.push({
+        userId: r.inviter,
+        kind: 'referral_reward',
+        text: `你邀请的朋友注册了，你获得 ${gain}`,
+        link: '/profile?tab=billing',
+      })
+      .catch(() => undefined);
   }
 
   private async trackOutcome(
@@ -81,6 +103,7 @@ export class ReferralService {
         via,
       });
       await this.trackOutcome(inviteeId, r, p, via);
+      await this.noticeReward(r, p);
       return r;
     } catch (e) {
       console.warn('[referral] recordSignup failed', (e as any)?.message);
@@ -105,6 +128,7 @@ export class ReferralService {
       via: 'bind',
     });
     await this.trackOutcome(inviteeId, r, p, 'bind');
+    await this.noticeReward(r, p);
     return r;
   }
 

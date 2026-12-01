@@ -6,6 +6,7 @@ import { sendAlertMail } from '../../mcp/payNotify';
 import { AiProxyService } from '../ai/proxy';
 import { EntitlementService } from '../entitlement';
 import {
+  CUSTOM_MOOD_MAX,
   IRIS_FIXED,
   LIMITS,
   MOODS,
@@ -25,23 +26,24 @@ import {
   decide,
   hasContact,
   isBereavement,
-  isMood,
-  isNight,
   isReplyMode,
   maskCompanies,
   moodLabel,
   parseModeration,
-  questionById,
-  questionOfDay,
+  normalizeMood,
+  promptOfDay,
   randomAlias,
   reactionsFor,
   ViewerState,
 } from './rules';
 import { SEED_NOTES } from './seedData';
 import { TreeholeStore } from './store';
+import { NoticeService } from '../notice';
 
 /** 存储层与「初始内容是否已补齐」按进程共用（函数实例冷启动后只查一次）。 */
 let sharedStore: TreeholeStore | null = null;
+/** 换了数据源（单测里每组一个临时库）就重建，免得拿着别的连接 */
+let sharedQuery: unknown = null;
 let seeded: Promise<void> | null = null;
 
 const FEELS = ['lighter', 'same', 'stuck'];
@@ -98,11 +100,20 @@ export class TreeholeService {
     text
   ) => sendAlertMail(process.env, subject, text);
 
+  @Inject()
+  noticeService: NoticeService;
+
   get store(): TreeholeStore {
-    if (!sharedStore) {
-      const ds = this.dataSourceManager.getDataSource('default');
+    const ds = this.dataSourceManager.getDataSource('default');
+    if (!sharedStore || sharedQuery !== ds.query) {
+      sharedQuery = ds.query;
+      seeded = null;
       sharedStore = new TreeholeStore((sql, params) => ds.query(sql, params));
     }
+    // 树洞的回应同时进全站消息中心（铃铛），仍然匿名
+    if (this.noticeService)
+      sharedStore.onNotify = (u, kind, noteId, text, excerpt) =>
+        this.noticeService.pushTreehole(u, kind, noteId, text, excerpt);
     return sharedStore;
   }
 
@@ -216,9 +227,9 @@ export class TreeholeService {
   async home(userId?: string) {
     const store = await this.ready();
     const day = bjDay();
-    const [stats, checkin, unread, left] = await Promise.all([
+    const [stats, stage, unread, left] = await Promise.all([
       store.moodStats(),
-      userId ? store.myCheckin(userId, day) : Promise.resolve(null),
+      userId ? store.myStage(userId, day) : Promise.resolve(null),
       userId ? store.unreadCount(userId) : Promise.resolve(0),
       userId
         ? store
@@ -230,11 +241,19 @@ export class TreeholeService {
       moods: MOODS.map(m => ({
         id: m.id,
         label: m.label,
+        hint: m.hint,
         vent: m.vent,
         count: stats[m.id] || 0,
+        prompts: m.prompts,
       })),
-      checkin,
-      question: questionOfDay(),
+      /** 这个人走到哪一步：today 为 false 表示是之前选的，今天还没确认 */
+      stage,
+      /** 引导问题每天轮一句：前端用它在 prompts 里取今天的那句 */
+      promptDay: Math.floor((Date.now() + 8 * 3600 * 1000) / 86400000),
+      customMax: CUSTOM_MOOD_MAX,
+      // 以下两个字段只为还没刷新页面的旧前端留着，不让它在发布的这几分钟里报错，下一版删掉
+      checkin: null,
+      question: { id: '', text: promptOfDay('custom') },
       unread,
       notesLeft: left,
       reactions: Object.fromEntries(
@@ -250,40 +269,74 @@ export class TreeholeService {
     };
   }
 
-  async checkin(userId: string, mood: unknown) {
-    if (!isMood(mood)) throw R.error('没有这个心情');
+  /** 选一个状态（走到哪一步）。自己写的那几个字只有本人和管理后台看得到，写纸条时才会跟着公开。 */
+  async checkin(userId: string, mood: unknown, text?: unknown) {
+    const picked = this.pickMood(mood, text);
     const store = await this.ready();
-    await store.checkin(userId, bjDay(), mood);
+    await store.checkin(userId, bjDay(), picked.mood, picked.text);
     const stats = await store.moodStats();
-    return { mood, count: stats[mood] || 0 };
+    return {
+      mood: picked.mood,
+      text: picked.text,
+      count: stats[picked.mood] || 0,
+      // 状态里写了伤害自己的话：把求助卡片拿给本人看
+      help:
+        picked.text && crisisKeywordLevel(picked.text) > 0
+          ? HELP_CARD
+          : undefined,
+    };
+  }
+
+  /** 认出状态；自己写的顺手把公司名换掉、拦住联系方式。 */
+  private pickMood(
+    mood: unknown,
+    text: unknown
+  ): { mood: Mood; text: string | null } {
+    const picked = normalizeMood(mood, cleanText(text, 40));
+    if (!picked)
+      throw R.error(
+        mood === 'custom'
+          ? '用几个字说说你现在的状态'
+          : '先选一下你现在走到哪一步'
+      );
+    if (picked.text && hasContact(picked.text))
+      throw R.error('状态里不能留联系方式和链接');
+    return {
+      mood: picked.mood,
+      text: picked.text ? maskCompanies(picked.text) : null,
+    };
   }
 
   async feed(p: {
     tab?: string;
     mood?: string;
+    moodText?: string;
     offset?: number;
     userId?: string;
   }) {
     const store = await this.ready();
     const guest = !p.userId;
-    type Tab = 'foryou' | 'now' | 'question' | 'same' | 'good';
-    let tab = (
-      ['foryou', 'now', 'question', 'same', 'good'].includes(String(p.tab))
-        ? p.tab
-        : 'now'
-    ) as Tab;
-    // 「给你」要知道是谁在看；未登录就是「此刻」
-    if (tab === 'foryou' && guest) tab = 'now';
-    const question = questionOfDay();
+    // 旧前端的五个分栏：按状态看的两个归到 stage，其余都是全部
+    let tab: 'stage' | 'all' = ['stage', 'foryou', 'same'].includes(
+      String(p.tab)
+    )
+      ? 'stage'
+      : 'all';
     let state: ViewerState | undefined;
-    if (tab === 'foryou' && p.userId) {
-      state = await store.viewerState(p.userId, bjDay());
-      if (!state.mood) state.night = isNight();
+    if (tab === 'stage') {
+      // 走到哪一步以页面传来的为准（未登录的人也能选）；没传就用这个人自己选过的
+      const picked =
+        normalizeMood(p.mood, p.moodText) ||
+        (p.userId ? await store.myStage(p.userId, bjDay()) : null);
+      if (!picked) tab = 'all';
+      else
+        state = {
+          mood: picked.mood,
+          ...(p.userId ? await store.viewerExtras(p.userId) : {}),
+        };
     }
     const r = await store.feed({
       tab,
-      mood: isMood(p.mood) ? p.mood : undefined,
-      questionId: question.id,
       viewerId: p.userId,
       state,
       // 未登录只给第一屏预览
@@ -295,7 +348,6 @@ export class TreeholeService {
       tab,
       hasMore: guest ? false : r.hasMore,
       locked: guest && r.total > r.items.length,
-      question: tab === 'question' ? question : undefined,
       // 这一屏是按什么排的，前端照着说给用户听
       basis: state,
     };
@@ -347,11 +399,11 @@ export class TreeholeService {
       visibility?: unknown;
       wantIris?: unknown;
       tag?: unknown;
-      questionId?: unknown;
+      moodText?: unknown;
     }
   ) {
     const store = await this.ready();
-    if (!isMood(body.mood)) throw R.error('先选一个心情');
+    const picked = this.pickMood(body.mood, body.moodText);
     const raw = cleanText(body.content, LIMITS.noteMax);
     if (raw.length < LIMITS.noteMin) throw R.error('再多写两个字');
     const visibility = body.visibility === 'private' ? 'private' : 'public';
@@ -377,16 +429,19 @@ export class TreeholeService {
     const replyMode: ReplyMode = isReplyMode(body.replyMode)
       ? body.replyMode
       : 'hug';
-    const question = questionById(
-      typeof body.questionId === 'string' ? body.questionId : null
+    // 自己写的状态会跟着纸条公开，和正文一起过审
+    const v = await this.moderate(
+      'note',
+      picked.text ? `（状态：${picked.text}）\n${raw}` : raw,
+      userId
     );
-    const v = await this.moderate('note', raw, userId);
     // 只留给自己的纸条不需要等人工放出；危机内容照样给求助卡片并通知管理员
     const status = visibility === 'private' ? 'approved' : v.status;
     const id = await store.createNote({
       userId,
       alias: randomAlias(),
-      mood: body.mood,
+      mood: picked.mood,
+      moodText: picked.text,
       content: maskCompanies(raw),
       rawContent: raw,
       replyMode,
@@ -395,7 +450,6 @@ export class TreeholeService {
       risk: v.risk,
       riskNote: v.note,
       tag: cleanTag(body.tag),
-      questionId: question?.id,
       wantIris: body.wantIris !== false,
     });
     if (visibility === 'public' || v.crisis) this.alertFor('纸条', v, id, raw);
@@ -431,11 +485,12 @@ export class TreeholeService {
       throw R.error('今天写得够多了，明天再补后续');
     const v = await this.moderate('note', raw, userId);
     const status = parent.visibility === 'private' ? 'approved' : v.status;
-    const mood: Mood = isMood(body.mood) ? body.mood : parent.mood;
+    // 后续跟着原来那张的状态走
     const id = await store.createNote({
       userId,
       alias: parent.alias,
-      mood,
+      mood: parent.mood,
+      moodText: parent.mood_text,
       content: maskCompanies(raw),
       rawContent: raw,
       replyMode: 'quiet',
@@ -487,9 +542,9 @@ export class TreeholeService {
     else {
       const { system, user } = buildIrisPrompt({
         mood: row.mood,
+        moodText: row.mood_text,
         replyMode: row.reply_mode,
         content: row.content,
-        question: questionById(row.question_id)?.text,
       });
       const out = await this.callLlm(system, user, userId, false, 400, 20000);
       const cleaned = cleanText(out, 600);
@@ -550,6 +605,7 @@ export class TreeholeService {
     if (!crisis) {
       const { system, user } = buildTalkPrompt({
         mood: row.mood,
+        moodText: row.mood_text,
         replyMode: row.reply_mode,
         content: row.content,
         letter: row.iris_reply,
@@ -594,7 +650,7 @@ export class TreeholeService {
     return { ok: await store.setFeel(noteId, userId, String(feel)) };
   }
 
-  /** 撕掉的纸条：不收正文，只记心情、字数和写完的感受。未登录也可以用。 */
+  /** 撕掉的纸条：不收正文，只记状态、字数和写完的感受。未登录也可以用。 */
   async vent(
     userId: string | undefined,
     body: { mood?: unknown; length?: unknown; feel?: unknown }
@@ -602,7 +658,7 @@ export class TreeholeService {
     const store = await this.ready();
     await store.logVent({
       userId,
-      mood: isMood(body.mood) ? body.mood : '',
+      mood: normalizeMood(body.mood, '-')?.mood || '',
       length: Number(body.length) || 0,
       feel: FEELS.includes(String(body.feel)) ? String(body.feel) : null,
     });
@@ -723,7 +779,8 @@ export class TreeholeService {
         String(row.user_id),
         'comment',
         Number(row.id),
-        '有人回了你的纸条'
+        '有人回了你的纸条',
+        maskCompanies(raw).slice(0, 120)
       );
     }
     return {
@@ -783,6 +840,7 @@ export class TreeholeService {
   async readNotices(userId: string) {
     const store = await this.ready();
     await store.markRead(userId);
+    await this.noticeService?.markTreeholeRead(userId);
     return { ok: true };
   }
 
