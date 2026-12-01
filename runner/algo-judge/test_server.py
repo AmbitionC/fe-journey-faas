@@ -189,6 +189,35 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(server.judge({'language': 'cpp', 'code': 'x', 'cases': []})[0], 400)
 
 
+class HttpTest(unittest.TestCase):
+    def test_rejected_request_does_not_poison_keepalive_connection(self):
+        import http.client
+        import json
+        import threading
+        server.TOKEN = 'tok'
+        httpd = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', httpd.server_address[1], timeout=60)
+            body = json.dumps({'language': 'python', 'code': PY_TWO_SUM, 'cases': TWO_SUM_CASES})
+            conn.request('POST', '/judge', body, {'content-type': 'application/json', 'x-judge-token': 'bad'})
+            r = conn.getresponse()
+            r.read()
+            self.assertEqual(r.status, 401)
+            conn.request('POST', '/judge', body, {'content-type': 'application/json', 'x-judge-token': 'tok'})
+            r = conn.getresponse()
+            self.assertEqual(r.status, 200)
+            self.assertTrue(all(x['passed'] for x in json.loads(r.read())['results']))
+            # 长连接还开着时，新连接也要能被服务
+            other = http.client.HTTPConnection('127.0.0.1', httpd.server_address[1], timeout=30)
+            other.request('GET', '/health')
+            self.assertEqual(other.getresponse().status, 200)
+            other.close()
+            conn.close()
+        finally:
+            httpd.shutdown()
+
+
 def _uid_of(pid):
     try:
         with open(f'/proc/{pid}/status') as f:

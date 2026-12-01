@@ -26,7 +26,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.environ.get('JUDGE_TOOLCHAINS') or os.path.join(HERE, 'toolchains')
@@ -45,6 +46,8 @@ MAX_TIME_LIMIT = 5000
 REQUEST_BUDGET = 40.0
 COMPILE_TIMEOUT = 20.0
 NOBODY = 65534
+# 同一实例同一时刻只判一份（FC 已经是单并发，这里再兜一层：清理 nobody 进程时不能误杀别的提交）
+JUDGE_LOCK = threading.Lock()
 
 
 def _gcc():
@@ -424,22 +427,25 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {'error': 'not found'})
 
     def do_POST(self):
+        # 先把请求体读完再决定怎么回：FC 网关会复用连接，没读完的请求体会被当成下一个请求的开头
+        try:
+            raw = self._read_body(8 * 1024 * 1024)
+        except ValueError:
+            self.close_connection = True
+            return self._send(413, {'error': 'body too large'})
         if self.path.rstrip('/') != '/judge':
             return self._send(404, {'error': 'not found'})
         given = self.headers.get('x-judge-token') or ''
         if not TOKEN or not hmac.compare_digest(given.encode(), TOKEN.encode()):
             return self._send(401, {'error': 'unauthorized'})
         try:
-            raw = self._read_body(8 * 1024 * 1024)
-        except ValueError:
-            return self._send(413, {'error': 'body too large'})
-        try:
             payload = json.loads(raw.decode('utf-8'))
         except Exception as exc:  # noqa: BLE001
             sys.stderr.write(f'[algo-judge] bad body ({len(raw)} bytes, {dict(self.headers)!r}): {exc!r}\n')
             return self._send(400, {'error': 'invalid json', 'bytes': len(raw)})
         try:
-            status, body = judge(payload if isinstance(payload, dict) else {})
+            with JUDGE_LOCK:
+                status, body = judge(payload if isinstance(payload, dict) else {})
         except Exception as exc:  # noqa: BLE001
             sys.stderr.write(f'[algo-judge] internal error: {exc!r}\n')
             status, body = 500, {'error': 'internal error'}
@@ -449,4 +455,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     become_subreaper()
-    HTTPServer(('0.0.0.0', PORT), Handler).serve_forever()
+    # 多线程收连接：网关空闲着的长连接不能把新连接堵住；真正判题由 JUDGE_LOCK 串行
+    ThreadingHTTPServer(('0.0.0.0', PORT), Handler).serve_forever()
