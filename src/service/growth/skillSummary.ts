@@ -62,7 +62,7 @@ export async function skillSummary(q: QueryFn, days: number, exclude: string[]) 
       [d, ...ex]
     ),
     one(
-      "SELECT COUNT(*) orders, COUNT(DISTINCT user_id) users, COALESCE(SUM(amount_cents),0) cents FROM mcp_order WHERE sku <> 'pay_test' " +
+      "SELECT COUNT(*) orders, COUNT(DISTINCT user_id) users, COALESCE(SUM(amount_cents),0) cents FROM mcp_order WHERE sku <> 'pay_test' AND status <> 'test' " +
         `AND ${win('created_at')}${notIn('user_id')}`,
       [d, ...ex]
     ),

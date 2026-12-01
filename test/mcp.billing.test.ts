@@ -219,6 +219,28 @@ describe('MCP 计费（真 MySQL）', function () {
     assert.strictEqual(Number(x.points), Number(charged[0].n) - 30);
   });
 
+  it('标为内部测试单：已到账的单不再计入营收，原状态留在备注里', async () => {
+    const b = new BillingStore(q);
+    const plan = findSku('member_month')!;
+    const before = (await b.stats(30)).revenue;
+    const o = await b.createOrder('u_owner_test', plan, phasePrice(plan, 'half'));
+    await b.reportPaid(o.order_no, 'u_owner_test');
+    assert.strictEqual(await b.fulfill(o.order_no, 'admin'), 'ok');
+    const mid = (await b.stats(30)).revenue;
+    assert.strictEqual(mid.windowOrders, before.windowOrders + 1);
+    assert.strictEqual(await b.markTest(o.order_no, 'admin', '自测'), true);
+    assert.strictEqual(await b.markTest(o.order_no, 'admin'), false); // 已是测试单
+    assert.strictEqual(await b.markTest('NO_SUCH_ORDER', 'admin'), false);
+    const after = (await b.stats(30)).revenue;
+    assert.strictEqual(after.windowOrders, before.windowOrders);
+    assert.strictEqual(after.windowCents, before.windowCents);
+    const [row] = await q('SELECT status, note FROM mcp_order WHERE order_no = ?', [o.order_no]);
+    assert.strictEqual(row.status, 'test');
+    assert.strictEqual(row.note, 'test(was paid): 自测');
+    // 测试单不能再被确认发放
+    assert.strictEqual(await b.fulfill(o.order_no, 'admin'), 'already');
+  });
+
   it('支付宝测试单：不在售、发货不加点不记流水、不计入营收', async () => {
     const b = new BillingStore(q);
     assert.strictEqual(findSellableSku('pay_test'), undefined);

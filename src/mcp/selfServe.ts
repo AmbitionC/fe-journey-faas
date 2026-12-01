@@ -808,6 +808,21 @@ export async function handleBillingAdmin(
     });
     return { status: 200, body: { success: true, data: r } };
   }
+  // 标为内部测试单：不再计入营收 / 付费 / 下单统计（不删行、不收回权益，可人工改回）
+  if (path === '/mcp/admin/orders/mark-test' && method === 'POST') {
+    const ok = await rt.billing.markTest(
+      String(data.orderNo || ''),
+      await actor(),
+      data.note
+    );
+    return {
+      status: ok ? 200 : 404,
+      body: {
+        success: ok,
+        message: ok ? '已标为测试单，不再计入统计' : '订单不存在或已是测试单',
+      },
+    };
+  }
   if (path === '/mcp/admin/orders/reject' && method === 'POST') {
     const ok = await rt.billing.reject(
       String(data.orderNo || ''),

@@ -981,6 +981,24 @@ export class BillingStore {
     return Number(r?.affectedRows ?? 0) > 0;
   }
 
+  /**
+   * 把一笔订单标成内部测试单（2026-12-01 owner：自己扫码测试的会员单不计入任何统计）。
+   * 不删行、不收回已发的会员/点数，只把 status 改成 'test'：所有营收/付费统计都只认 status='paid'，
+   * 下单类统计显式排除 'test'。原状态写进 note，误标可人工改回。
+   */
+  async markTest(
+    orderNo: string,
+    actor: string,
+    note?: string
+  ): Promise<boolean> {
+    await this.ensureSchema();
+    const r = await this.q(
+      "UPDATE mcp_order SET note = LEFT(CONCAT('test(was ', status, ')', IF(? = '', '', CONCAT(': ', ?))), 255), status = 'test', handled_by = ? WHERE order_no = ? AND status <> 'test'",
+      [(note || '').slice(0, 200), (note || '').slice(0, 200), actor.slice(0, 128), orderNo]
+    );
+    return Number(r?.affectedRows ?? 0) > 0;
+  }
+
   async listOrders(status?: string, limit = 100) {
     await this.ensureSchema();
     const w = status ? 'WHERE status = ?' : '';
