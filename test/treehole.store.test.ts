@@ -139,11 +139,11 @@ describe('树洞（真 MySQL）', function () {
   it('回应：只能点这张纸条有的种类，再点一次取消，洞主收到通知', async () => {
     await assert.rejects(() => svc.react('2', { noteId, type: 'congrats' }), /没有这个回应/);
     assert.deepStrictEqual(await svc.react('2', { noteId, type: 'curse' }), { on: true });
-    let d = await svc.detail(noteId, '2', false);
+    let d = await svc.detail(noteId, '2');
     assert.strictEqual(d.note.reactions.curse, 1);
     assert.deepStrictEqual(d.note.myReactions, ['curse']);
     assert.deepStrictEqual(await svc.react('2', { noteId, type: 'curse' }), { on: false });
-    d = await svc.detail(noteId, '2', false);
+    d = await svc.detail(noteId, '2');
     assert.strictEqual(d.note.reactions.curse, undefined); // 0 不显示
     // 长按送一句：只收白名单里的话
     await assert.rejects(() => svc.react('2', { noteId, type: 'hug', phrase: '自己编的一句' }), /只能送现成的/);
@@ -161,12 +161,12 @@ describe('树洞（真 MySQL）', function () {
   });
 
   it('评论：hug 模式只收短句，花名在同一张纸条下固定，洞主显示为洞主', async () => {
-    await assert.rejects(() => svc.comment('2', 'user', { noteId, content: '字'.repeat(LIMITS.commentHugMax + 1) }), /最多/);
-    const c1 = await svc.comment('2', 'user', { noteId, content: '替你骂一句，腾讯也这样' });
+    await assert.rejects(() => svc.comment('2', { noteId, content: '字'.repeat(LIMITS.commentHugMax + 1) }), /最多/);
+    const c1 = await svc.comment('2', { noteId, content: '替你骂一句，腾讯也这样' });
     assert.strictEqual(c1.held, false);
-    await svc.comment('2', 'user', { noteId, content: '抱抱' });
-    await svc.comment('1', 'user', { noteId, content: '谢谢' });
-    const d = await svc.detail(noteId, '1', false);
+    await svc.comment('2', { noteId, content: '抱抱' });
+    await svc.comment('1', { noteId, content: '谢谢' });
+    const d = await svc.detail(noteId, '1');
     assert.strictEqual(d.comments.length, 3);
     assert.strictEqual(d.comments[0].content, '替你骂一句，某厂也这样');
     assert.strictEqual(d.comments[0].alias, d.comments[1].alias);
@@ -177,10 +177,10 @@ describe('树洞（真 MySQL）', function () {
   });
 
   it('评论：不友善的先不公开，只有评论者自己看得到', async () => {
-    const r = await svc.comment('2', 'user', { noteId, content: '【刻薄】这点事都扛不住' });
+    const r = await svc.comment('2', { noteId, content: '【刻薄】这点事都扛不住' });
     assert.strictEqual(r.held, true);
-    assert.strictEqual((await svc.detail(noteId, '1', false)).comments.length, 3);
-    const own = await svc.detail(noteId, '2', false);
+    assert.strictEqual((await svc.detail(noteId, '1')).comments.length, 3);
+    const own = await svc.detail(noteId, '2');
     assert.strictEqual(own.comments.length, 4);
     assert.strictEqual(own.comments[3].status, 'pending');
     assert.ok(alerts.some(a => a.includes('评论待处理')));
@@ -188,14 +188,26 @@ describe('树洞（真 MySQL）', function () {
 
   it('只想说出来的纸条不收评论，只能点回应；管理员可以回', async () => {
     const r = await svc.createNote('1', { mood: 'annoyed', content: '就是烦，不想听任何建议', replyMode: 'quiet' });
-    await assert.rejects(() => svc.comment('2', 'user', { noteId: r.id, content: '加油' }), /不收评论/);
+    await assert.rejects(() => svc.comment('2', { noteId: r.id, content: '加油' }), /不收评论/);
     await svc.react('2', { noteId: r.id, type: 'hug' });
-    const adminReply = await svc.comment('9', 'admin', { noteId: r.id, content: '看到了，辛苦。' });
-    assert.strictEqual(adminReply.held, false);
-    const d = await svc.detail(r.id, '2', false);
+    // 用户端的评论接口不认角色：管理员账号走这条路也一样被挡
+    await assert.rejects(() => svc.comment('9', { noteId: r.id, content: '看到了，辛苦。' }), /不收评论/);
+    // 管理后台的回复不受这个限制，洞主会收到通知
+    const adminReply = await svc.adminReply('9', { noteId: r.id, content: '看到了，辛苦。' });
+    assert.ok(adminReply.id > 0);
+    const d = await svc.detail(r.id, '2');
     assert.strictEqual(d.canComment, false);
     assert.strictEqual(d.comments[0].alias, '树洞管理员');
     assert.strictEqual(d.comments[0].isAdmin, true);
+    assert.ok((await svc.notices('1')).items.some((n: any) => n.text.includes('树洞管理员')));
+    // 没公开的纸条回了洞主也看不到，不让回
+    const priv = await svc.createNote('77', { mood: 'annoyed', content: '只写给自己看的一张纸条', visibility: 'private' });
+    await assert.rejects(() => svc.adminReply('9', { noteId: priv.id, content: '在' }), /没有公开/);
+    // 管理后台能看到没公开的纸条，用户端别人看不到
+    const seen = await svc.adminNote(priv.id);
+    assert.strictEqual(seen.note.id, priv.id);
+    assert.strictEqual(seen.note.visibility, 'private');
+    await assert.rejects(() => svc.detail(priv.id, '9'), /不在了/);
   });
 
   it('一天最多三张', async () => {
@@ -207,8 +219,8 @@ describe('树洞（真 MySQL）', function () {
     const [{ id }] = await q("SELECT id FROM treehole_note WHERE user_id = '1' AND visibility = 'private'");
     const feed = await svc.feed({ tab: 'same', mood: 'pool', userId: '2' });
     assert.ok(feed.items.every(i => i.id !== Number(id)));
-    await assert.rejects(() => svc.detail(Number(id), '2', false), /不在了/);
-    const d = await svc.detail(Number(id), '1', false);
+    await assert.rejects(() => svc.detail(Number(id), '2'), /不在了/);
+    const d = await svc.detail(Number(id), '1');
     assert.strictEqual(d.note.visibility, 'private');
     await assert.rejects(() => svc.react('2', { noteId: id, type: 'hug' }), /不在了/);
   });
@@ -223,8 +235,8 @@ describe('树洞（真 MySQL）', function () {
     assert.ok(alerts.some(a => a.includes('今天要看')));
     const wall = await svc.feed({ tab: 'now', userId: '1' });
     assert.ok(wall.items.every(i => i.id !== crisisId));
-    await assert.rejects(() => svc.detail(crisisId, '1', false), /不在了/);
-    const own = await svc.detail(crisisId, '2', false);
+    await assert.rejects(() => svc.detail(crisisId, '1'), /不在了/);
+    const own = await svc.detail(crisisId, '2');
     assert.strictEqual(own.note.status, 'pending');
     assert.ok(own.help);
     assert.strictEqual((own as any).risk, undefined);
@@ -288,7 +300,7 @@ describe('树洞（真 MySQL）', function () {
     assert.ok(a.text && a.text.length > 20);
     const b = await svc.iris('1', noteId);
     assert.strictEqual(b.text, a.text);
-    const d = await svc.detail(noteId, '2', false);
+    const d = await svc.detail(noteId, '2');
     assert.strictEqual(d.iris?.text, a.text);
     assert.strictEqual(d.note.hasIris, true);
   });
@@ -313,7 +325,7 @@ describe('树洞（真 MySQL）', function () {
     const tid = Number(id);
     await assert.rejects(() => svc.talk('2', tid, '我也想聊'), /只能在自己的纸条下/);
     await assert.rejects(() => svc.talk('4', tid, '   '), /写点什么/);
-    let d = await svc.detail(tid, '4', false);
+    let d = await svc.detail(tid, '4');
     assert.strictEqual(d.talk!.left, LIMITS.talkFree);
     assert.strictEqual(d.talk!.member, false);
     for (let i = 0; i < LIMITS.talkFree; i++) {
@@ -322,11 +334,11 @@ describe('树洞（真 MySQL）', function () {
       assert.strictEqual(r.left, LIMITS.talkFree - i - 1);
     }
     await assert.rejects(() => svc.talk('4', tid, '第四句'), /会员可以聊/);
-    d = await svc.detail(tid, '4', false);
+    d = await svc.detail(tid, '4');
     assert.strictEqual(d.talk!.items.length, LIMITS.talkFree * 2);
     assert.strictEqual(d.talk!.items[0].role, 'user');
     assert.strictEqual(d.talk!.items[1].role, 'iris');
-    assert.strictEqual((await svc.detail(tid, '2', false)).talk, undefined);
+    assert.strictEqual((await svc.detail(tid, '2')).talk, undefined);
     svc.memberCheck = async () => true;
     try {
       const r = await svc.talk('4', tid, '会员接着说');
@@ -350,7 +362,7 @@ describe('树洞（真 MySQL）', function () {
     } finally {
       llmDown = false;
     }
-    assert.strictEqual((await svc.detail(r0.id, '5', false)).talk!.left, LIMITS.talkFree - 1);
+    assert.strictEqual((await svc.detail(r0.id, '5')).talk!.left, LIMITS.talkFree - 1);
   });
 
   it('后续与「有被安慰到」：通知回应过和评论过的人', async () => {
@@ -358,14 +370,14 @@ describe('树洞（真 MySQL）', function () {
     const f = await svc.followup('1', { noteId, content: '后续：今天另一家给口头 offer 了', mood: 'good' });
     assert.strictEqual(f.held, false);
     await assert.rejects(() => svc.followup('2', { noteId, content: '我来写后续' }), /只能给自己的纸条/);
-    const d = await svc.detail(noteId, '2', false);
+    const d = await svc.detail(noteId, '2');
     assert.strictEqual(d.followups.length, 1);
     assert.strictEqual(d.note.followupCount, 1);
     assert.ok((await svc.notices('2')).items.some(n => n.kind === 'followup'));
     assert.deepStrictEqual(await svc.comforted('1', noteId), { ok: true });
     assert.deepStrictEqual(await svc.comforted('1', noteId), { ok: false });
     assert.ok((await svc.notices('2')).items.some(n => n.kind === 'comforted'));
-    assert.strictEqual((await svc.detail(noteId, '2', false)).note.comforted, true);
+    assert.strictEqual((await svc.detail(noteId, '2')).note.comforted, true);
     // 后续不单独出现在信息流里
     assert.ok((await svc.feed({ tab: 'good', userId: '2' })).items.every(i => i.id !== f.id));
   });
@@ -505,7 +517,7 @@ describe('树洞（真 MySQL）', function () {
   it('本人删除：从墙上拿掉，库里留痕', async () => {
     assert.deepStrictEqual(await svc.removeNote('2', noteId), { ok: false });
     assert.deepStrictEqual(await svc.removeNote('1', noteId), { ok: true });
-    await assert.rejects(() => svc.detail(noteId, '1', false), /不在了/);
+    await assert.rejects(() => svc.detail(noteId, '1'), /不在了/);
     const [{ status }] = await q('SELECT status FROM treehole_note WHERE id = ?', [noteId]);
     assert.strictEqual(status, 'removed');
   });

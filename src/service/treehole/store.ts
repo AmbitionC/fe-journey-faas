@@ -1222,6 +1222,29 @@ export class TreeholeStore {
       `SELECT target_type, target_id, COUNT(*) n, GROUP_CONCAT(reason SEPARATOR ' / ') AS reasons, UNIX_TIMESTAMP(MAX(created_at)) AS ts
        FROM treehole_report WHERE handled = 0 GROUP BY target_type, target_id ORDER BY MAX(created_at) DESC LIMIT 100`
     )) as any[];
+    // 被举报的原文：管理后台直接看得到，不用再去用户端翻
+    const texts = new Map<string, { content: string; noteId: number }>();
+    for (const type of ['note', 'comment'] as const) {
+      const ids = reports
+        .filter(r => r.target_type === type)
+        .map(r => num(r.target_id));
+      if (!ids.length) continue;
+      const found = (await this.q(
+        type === 'note'
+          ? `SELECT id, id AS note_id, content FROM treehole_note WHERE id IN (${marks(
+              ids.length
+            )})`
+          : `SELECT id, note_id, content FROM treehole_comment WHERE id IN (${marks(
+              ids.length
+            )})`,
+        ids
+      )) as any[];
+      for (const f of found)
+        texts.set(`${type}:${num(f.id)}`, {
+          content: f.content,
+          noteId: num(f.note_id),
+        });
+    }
     // 账号就是手机号。平时只露前三后四；危机内容给完整号码，方便必要时联系本人
     const mask = (p: unknown, risk?: string) => {
       const v = String(p || '');
@@ -1258,6 +1281,9 @@ export class TreeholeStore {
       reports: reports.map(r => ({
         targetType: r.target_type,
         targetId: num(r.target_id),
+        noteId: texts.get(`${r.target_type}:${num(r.target_id)}`)?.noteId || 0,
+        content:
+          texts.get(`${r.target_type}:${num(r.target_id)}`)?.content || '',
         count: num(r.n),
         reasons: r.reasons,
         time: num(r.ts),
@@ -1585,7 +1611,7 @@ export class TreeholeStore {
       gates: {},
     };
     try {
-      // 打开审核台不算「来过树洞」：管理员看数据不能把自己算进访客和漏斗
+      // 早期用户端里有过审核台页面（page=admin），那些访问不算「来过树洞」
       const notAdminPage =
         " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.page')), '') <> 'admin'";
       const ev = `event LIKE 'treehole\\_%' AND ${since('createTime')}${notIn(
