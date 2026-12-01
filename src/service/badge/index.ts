@@ -24,6 +24,9 @@ import {
   publicBadge,
 } from '../../common/badges';
 
+/** 徽章插画整体换新的上线时刻（见 BadgeService.artReplayAt）；换新画的那次发布里填上 */
+export const BADGE_ART_REPLAY_AT: Date | null = null;
+
 export interface UserBadgeRow {
   badgeId: string;
   awardedAt: Date;
@@ -76,6 +79,18 @@ export class BadgeService {
     } catch {
       return fallback;
     }
+  }
+
+  /**
+   * 徽章换新插画时重放一次颁奖：在这个时刻之前拿到、也已经看过的徽章，再当「未看」返回一次，
+   * 让用户用新画重新领一遍；看过后 seen_at 会晚于它，自然不再重放。null = 不重放。
+   */
+  artReplayAt: Date | null = BADGE_ART_REPLAY_AT;
+
+  private needsReplay(r: UserBadgeRow): boolean {
+    const at = this.artReplayAt;
+    if (!at || !r.seenAt) return false;
+    return new Date(r.awardedAt) < at && new Date(r.seenAt) < at;
   }
 
   ensureSchema(): Promise<void> {
@@ -500,7 +515,7 @@ export class BadgeService {
     }
     const rows = await this.owned(userId);
     const unseen = rows
-      .filter(r => !r.seenAt)
+      .filter(r => !r.seenAt || this.needsReplay(r))
       .map(earnedView)
       .filter(Boolean);
     // 第一次判定（老用户回溯）会一次补发很多枚：标出来，前端合成一屏汇总
@@ -514,10 +529,10 @@ export class BadgeService {
       .filter(id => BADGE_MAP.has(id));
     if (!list.length) return { ok: true };
     await this.q(
-      `UPDATE user_badge SET seen_at = NOW() WHERE user_id = ? AND seen_at IS NULL AND badge_id IN (${list
+      `UPDATE user_badge SET seen_at = NOW() WHERE user_id = ? AND (seen_at IS NULL OR seen_at < ?) AND badge_id IN (${list
         .map(() => '?')
         .join(',')})`,
-      [userId, ...list]
+      [userId, this.artReplayAt || new Date(0), ...list]
     );
     return { ok: true };
   }
