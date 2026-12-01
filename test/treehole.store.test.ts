@@ -466,6 +466,8 @@ describe('树洞（真 MySQL）', function () {
     await log('2', 'treehole_view', { page: 'home' });
     await log('guest:1.2.3.4', 'treehole_view', { page: 'home' });
     await log('boss', 'treehole_view', { page: 'home' });
+    // 只打开过审核台的人不算来访
+    await log('9', 'treehole_view', { page: 'admin' });
     await log('1', 'treehole_feed_view', { tab: 'foryou' });
     await log('2', 'treehole_feed_view', { tab: 'now' });
     await log('1', 'treehole_compose_open', { from: 'button' });
@@ -492,7 +494,7 @@ describe('树洞（真 MySQL）', function () {
     assert.strictEqual(step('treehole_feel'), 0);
 
     const { rows } = await svc.adminExport(7);
-    assert.strictEqual(rows.length, 12);
+    assert.strictEqual(rows.length, 13);
     assert.ok(rows.every(r => !/^\d|guest:|boss/.test(r.user)));
     const mineRows = rows.filter(r => r.user === rows.find(x => x.event === 'treehole_compose_open')!.user);
     assert.strictEqual(mineRows.length, 6);

@@ -1579,9 +1579,12 @@ export class TreeholeStore {
       gates: {},
     };
     try {
+      // 打开审核台不算「来过树洞」：管理员看数据不能把自己算进访客和漏斗
+      const notAdminPage =
+        " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.page')), '') <> 'admin'";
       const ev = `event LIKE 'treehole\\_%' AND ${since('createTime')}${notIn(
         'userId'
-      )}`;
+      )}${notAdminPage}`;
       const [byEvent, byDay, active, tabs, whys, gates] = await Promise.all([
         rows(
           `SELECT event, COUNT(*) n, COUNT(DISTINCT userId) u FROM event_log WHERE ${ev} GROUP BY event ORDER BY n DESC`
@@ -1592,7 +1595,7 @@ export class TreeholeStore {
           )} AS day, COUNT(DISTINCT userId) n FROM event_log
             WHERE event = 'treehole_view' AND ${since('createTime')}${notIn(
             'userId'
-          )} GROUP BY day`
+          )}${notAdminPage} GROUP BY day`
         ),
         rows(
           `SELECT COUNT(*) n, SUM(d >= 2) r FROM (
@@ -1601,7 +1604,7 @@ export class TreeholeStore {
              )}) d FROM event_log
               WHERE event = 'treehole_view' AND ${since('createTime')}${notIn(
             'userId'
-          )} GROUP BY userId
+          )}${notAdminPage} GROUP BY userId
            ) t`
         ),
         rows(

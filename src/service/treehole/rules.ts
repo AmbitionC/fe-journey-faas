@@ -571,8 +571,9 @@ export function isNight(now = new Date()): boolean {
 }
 
 /**
- * 「给你」的打分。单位和 rankScore 一样是「小时」：加 72 相当于让三天前的纸条和刚发的并排。
- * 「真实纸条三天内没人回应就顶在前面」这条不变，状态只在它之下调整先后。
+ * 「给你」的打分。单位和 rankScore 一样是「小时」：加 168 相当于让一周前的纸条和刚发的并排，
+ * 所以这一屏最前面基本都是和看的人处境相同的，其次才是新旧。
+ * 「真实纸条三天内没人回应就顶在前面」这条不变，状态加的分盖不过它。
  */
 export function recommendScore(
   n: RecInput,
@@ -583,33 +584,33 @@ export function recommendScore(
   const set = (w: RecWhy) => {
     if (!why) why = w;
   };
-  if (n.mine) return { score: score - 240 };
+  if (n.mine) return { score: score - 480 };
   if (s.mood) {
     if (n.mood === s.mood) {
-      score += 72;
+      score += 168;
       set('same');
-    } else if (kinMood(n.mood, s.mood)) score += 24;
+    } else if (kinMood(n.mood, s.mood)) score += 48;
     // 自己正难受的时候，别人的好消息往后放一放；「被比下去了」的人放得更后
     if (s.mood !== 'good' && n.mood === 'good')
-      score -= s.mood === 'compare' ? 72 : 18;
+      score -= s.mood === 'compare' ? 168 : 36;
   } else if (s.night && n.mood === 'sleepless') {
-    score += 48;
+    score += 96;
     set('night');
   }
   if (s.stuck && n.moved && n.mood !== 'good') {
-    score += 48;
+    score += 96;
     if (why !== 'same') why = 'turn';
   }
   if (s.field && n.field && n.field === s.field) {
-    score += 30;
+    score += 60;
     set('field');
   }
   // 还没人回应的真实纸条：按状态加的分盖不过它，仍然排在最前
   if (!n.isSeed && n.responses === 0 && n.ageHours < 72) {
-    score += 72;
+    score += 168;
     set('unanswered');
   }
-  if (n.reacted) score -= 60;
+  if (n.reacted) score -= 120;
   return { score, why };
 }
 
