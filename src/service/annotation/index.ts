@@ -47,14 +47,19 @@ export class AnnotationService {
     return annotation;
   }
 
-  async getAnnotations(articleKey: string, module: string) {
+  /**
+   * 公开接口：userId 是手机号，绝不回给别人。只对本人的条目回填（老前端靠它判断「能删」），
+   * 其余一律空串；新前端看 mine。
+   */
+  async getAnnotations(articleKey: string, module: string, viewerId = '') {
     const list = await this.annotationModel.find({
       where: { articleKey, module },
       order: { createTime: 'ASC' },
     });
     return list.map(item => ({
       id: item.id,
-      userId: item.userId,
+      userId: viewerId && item.userId === viewerId ? viewerId : '',
+      mine: !!viewerId && item.userId === viewerId,
       nickName: item.nickName,
       type: item.type,
       selectedText: item.selectedText,

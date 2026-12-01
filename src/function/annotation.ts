@@ -10,6 +10,7 @@ import {
 import { Context } from '@midwayjs/faas';
 import { AnnotationService } from '../service/annotation';
 import { NoAuth } from '../decorator/noAuth';
+import { R } from '../common/base.error.utils';
 import {
   CreateAnnotationDTO,
   QueryAnnotationsDTO,
@@ -24,6 +25,16 @@ export class AnnotationHTTPService {
   @Inject()
   annotationService: AnnotationService;
 
+  /**
+   * 只认登录态，不认请求体里的 userId：这些路径在网关层并不强制登录（见 middleware/auth.ts），
+   * 早先「body.userId 优先」等于谁都能冒名写、按 id 删别人的划线。
+   */
+  private loginUserId(): string {
+    const userId = (this.ctx as any).userInfo?.userId;
+    if (!userId) throw R.unauthorizedError('请先登录');
+    return String(userId);
+  }
+
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '创建标注（划线/笔记）',
     functionName: 'createAnnotation',
@@ -32,8 +43,10 @@ export class AnnotationHTTPService {
     method: 'post',
   })
   async createAnnotation(@Body(ALL) body: CreateAnnotationDTO) {
-    const userId = body.userId || this.ctx.userInfo?.userId;
-    const data = await this.annotationService.createAnnotation(userId, body);
+    const data = await this.annotationService.createAnnotation(
+      this.loginUserId(),
+      body
+    );
     return { success: true, data };
   }
 
@@ -48,7 +61,8 @@ export class AnnotationHTTPService {
   async getAnnotations(@Query(ALL) query: QueryAnnotationsDTO) {
     const data = await this.annotationService.getAnnotations(
       query.articleKey,
-      query.module
+      query.module,
+      (this.ctx as any).userInfo?.userId || ''
     );
     return { success: true, data };
   }
@@ -61,10 +75,9 @@ export class AnnotationHTTPService {
     method: 'post',
   })
   async deleteAnnotation(@Body(ALL) body: DeleteAnnotationDTO) {
-    const userId = body.userId || this.ctx.userInfo?.userId;
     const data = await this.annotationService.deleteAnnotation(
       body.id,
-      userId
+      this.loginUserId()
     );
     return { success: true, data };
   }
