@@ -69,6 +69,14 @@ export function casual(text: string): string {
   return text.replace(/。+(?=\n|$)/g, '');
 }
 
+/**
+ * 这一批初始内容的批次号，拼在每张的 key 前面。
+ * 库里按 key 认初始内容：key 还在这一版里的，只同步文案；不在的算上一批，整张撤掉。
+ * 所以整批重写的时候必须换批次号。2026-12-01 重写那次没换，新旧两批的 key（p01、f01…）撞上了，
+ * 旧纸条被换上新的正文，却还带着旧的状态、评论和回信。
+ */
+export const SEED_BATCH = 'b2-';
+
 function n(
   key: string,
   days: number,
@@ -79,7 +87,7 @@ function n(
   x: Extra = {}
 ): SeedNote {
   return {
-    key,
+    key: `${SEED_BATCH}${key}`,
     offsetMin: Math.round(days * 1440),
     mood,
     mode,

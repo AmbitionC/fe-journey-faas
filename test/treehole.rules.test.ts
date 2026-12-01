@@ -24,7 +24,7 @@ import {
   recommendFeed,
   seedRamp,
 } from '../src/service/treehole/rules';
-import { SEED_NOTES, casual } from '../src/service/treehole/seedData';
+import { SEED_BATCH, SEED_NOTES, casual } from '../src/service/treehole/seedData';
 
 describe('树洞规则', () => {
   it('状态是秋招的五步，外加一个自己写的口子；每一步都带几句引导的问题', () => {
@@ -290,9 +290,11 @@ describe('树洞初始内容', () => {
     assert.ok(concrete / SEED_NOTES.length > 0.9, `${concrete}/${SEED_NOTES.length}`);
   });
 
-  it('key 唯一，数量在一百张左右', () => {
+  it('key 唯一，数量在一百张左右；每张都带这一批的批次号，不会和上一批撞', () => {
     const keys = new Set(SEED_NOTES.map(s => s.key));
     assert.strictEqual(keys.size, SEED_NOTES.length);
+    assert.ok(/^b\d+-$/.test(SEED_BATCH));
+    for (const s of SEED_NOTES) assert.ok(s.key.startsWith(SEED_BATCH) && s.key.length <= 36, s.key);
     assert.ok(SEED_NOTES.length >= 90 && SEED_NOTES.length <= 110, String(SEED_NOTES.length));
   });
 
