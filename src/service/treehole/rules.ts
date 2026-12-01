@@ -2,7 +2,8 @@
  * 校招树洞的纯规则（不碰库、不碰网络，单测直接测）。
  *
  * 产品方案：项目文档「校招树洞 产品设计方案」。几条定下来的口径：
- * - 心情 8 种，快捷回应跟着心情换（难过的纸条不出现「恭喜」，好消息不出现「帮你骂」）；
+ * - 状态跟着秋招进展走，一共五个，外加一个自己写的口子（owner 2026-12-01）；
+ *   每个状态带几句引导的问题，每天换一句，代替原来单独的「今晚一问」；
  * - 洞主决定评论区：quiet 关评论、hug 只收陪骂和抱抱（短）、advice 开放建议；
  * - 对外匿名（每张纸条一个花名）、后台实名（user_id 始终落库）；
  * - 可以骂，但联系方式直接拦，公司名一律换成「某厂」（匿名职场社区最常见的诉讼来源）；
@@ -10,14 +11,12 @@
  */
 
 export type Mood =
-  | 'fail'
-  | 'pool'
-  | 'ghost'
-  | 'sleepless'
-  | 'compare'
+  | 'prep'
+  | 'apply'
+  | 'interview'
+  | 'result'
   | 'offer'
-  | 'annoyed'
-  | 'good';
+  | 'custom';
 export type ReplyMode = 'quiet' | 'hug' | 'advice';
 export type ReactionType =
   | 'hug'
@@ -36,20 +35,140 @@ export type Risk =
   | 'privacy'
   | 'harsh';
 
-export const MOODS: { id: Mood; label: string; vent: boolean }[] = [
-  { id: 'fail', label: '挂了', vent: true },
-  { id: 'pool', label: '泡池子', vent: true },
-  { id: 'ghost', label: '被鸽了', vent: true },
-  { id: 'sleepless', label: '睡不着', vent: false },
-  { id: 'compare', label: '被比下去了', vent: false },
-  { id: 'offer', label: '纠结 offer', vent: false },
-  { id: 'annoyed', label: '就是烦', vent: true },
-  { id: 'good', label: '有好消息', vent: false },
+/**
+ * 状态：秋招走到哪一步。字段名沿用 mood（库里的列、埋点的属性都叫这个），含义是「状态」。
+ * vent：这一步的人多半是来骂的，「帮你骂」排在回应的第一个。
+ * prompts：引导的问题，每天轮一句，用户可以换一句。
+ */
+export const MOODS: {
+  id: Mood;
+  label: string;
+  hint: string;
+  vent: boolean;
+  prompts: string[];
+}[] = [
+  {
+    id: 'prep',
+    label: '还在准备',
+    hint: '还没开始面，心里没底',
+    vent: false,
+    prompts: [
+      '离第一场面试越来越近，你最没底的是哪一块？',
+      '简历改到第几版了？最怕被细问的是哪一行？',
+      '身边的人都开始投了，你现在卡在哪一步？',
+      '刷题背八股到现在，哪一下让你最想放弃？',
+    ],
+  },
+  {
+    id: 'apply',
+    label: '投了没回音',
+    hint: '简历、笔试投出去，石沉大海',
+    vent: true,
+    prompts: [
+      '投出去多少份了？最想等到回音的是哪一个？',
+      '最近一封拒信，或者一次已读不回，是什么样的？',
+      '笔试做完就没下文的那一次，后来怎么样了？',
+      '今天刷了几次邮箱？刷到了什么？',
+    ],
+  },
+  {
+    id: 'interview',
+    label: '等面试',
+    hint: '约上了，越临近越紧张',
+    vent: false,
+    prompts: [
+      '下一场是哪一轮？你最怕被问到什么？',
+      '面试前一晚，你一般是怎么过的？',
+      '上一场面试里，哪一下让你最慌？',
+      '被改时间、被放鸽子过吗？当时是什么情况？',
+    ],
+  },
+  {
+    id: 'result',
+    label: '面完等结果',
+    hint: '面完了，每天刷邮箱，或者已经挂了',
+    vent: true,
+    prompts: [
+      '面完第几天了？这几天你是怎么熬的？',
+      '面试里哪一句话，你到现在还在反复想？',
+      'HR 说的「尽快给结果」，你已经等了多久？',
+      '如果结果不好，你最不甘心的是哪一点？',
+    ],
+  },
+  {
+    id: 'offer',
+    label: '等开奖',
+    hint: '等 offer、等谈薪，或者在纠结选哪个',
+    vent: false,
+    prompts: [
+      '开奖前这几天，脑子里转得最多的是什么？',
+      '手里的和还在等的，你打算怎么选？',
+      '谈薪的时候，哪句话你没敢说出口？',
+      '拿到的那一刻，你第一个想告诉谁？',
+    ],
+  },
+  {
+    id: 'custom',
+    label: '自己写',
+    hint: '上面都不是，用自己的话说',
+    vent: false,
+    prompts: [
+      '现在最堵的是哪一件事？',
+      '今天哪一刻让你最难受？',
+      '有什么话，你一直没地方说？',
+    ],
+  },
 ];
 const MOOD_IDS = new Set(MOODS.map(m => m.id));
 export const isMood = (v: unknown): v is Mood => MOOD_IDS.has(v as Mood);
-export const moodLabel = (m: string): string =>
-  MOODS.find(x => x.id === m)?.label || '';
+/** 自己写的状态最多这么多字 */
+export const CUSTOM_MOOD_MAX = 12;
+/** 状态的名字；自己写的就是用户写的那几个字 */
+export const moodLabel = (m: string, text?: string | null): string =>
+  m === 'custom'
+    ? String(text || '').trim() || '自己写的状态'
+    : MOODS.find(x => x.id === m)?.label || '';
+
+/**
+ * 改版前的八种心情。库里的旧数据、还没刷新页面的旧前端都可能带着它们来，
+ * 统一换成现在的状态：和进展对得上的归到对应的那一步，其余的当成自己写的。
+ */
+export const LEGACY_MOODS: Record<string, { mood: Mood; text?: string }> = {
+  fail: { mood: 'result' },
+  pool: { mood: 'result' },
+  ghost: { mood: 'result' },
+  sleepless: { mood: 'custom', text: '睡不着' },
+  compare: { mood: 'custom', text: '被比下去了' },
+  annoyed: { mood: 'custom', text: '就是烦' },
+  good: { mood: 'custom', text: '有好消息' },
+};
+
+/** 认出一个状态（含旧的心情）。自己写的要带字，没带就不认。 */
+export function normalizeMood(
+  mood: unknown,
+  text?: unknown
+): { mood: Mood; text: string | null } | null {
+  const legacy = LEGACY_MOODS[String(mood)];
+  if (legacy) return { mood: legacy.mood, text: legacy.text || null };
+  if (!isMood(mood)) return null;
+  if (mood !== 'custom') return { mood, text: null };
+  const t = Array.from(
+    String(text ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
+    .slice(0, CUSTOM_MOOD_MAX)
+    .join('');
+  return t ? { mood, text: t } : null;
+}
+
+/** 某个状态今天的引导问题（按北京日期轮转；shift 是用户点了几次「换一个」）。 */
+export function promptOfDay(mood: string, now = new Date(), shift = 0): string {
+  const list = MOODS.find(m => m.id === mood)?.prompts || [];
+  if (!list.length) return '';
+  const dayIndex = Math.floor((now.getTime() + 8 * 3600 * 1000) / 86400000);
+  return list[(((dayIndex + shift) % list.length) + list.length) % list.length];
+}
 
 export const REPLY_MODES: ReplyMode[] = ['quiet', 'hug', 'advice'];
 export const isReplyMode = (v: unknown): v is ReplyMode =>
@@ -98,9 +217,14 @@ export const REACTIONS: Record<
   },
 };
 
-/** 一张纸条下能点哪几种回应：好消息只有恭喜和蹭蹭，其余是四种陪伴；发泄类心情把「帮你骂」排第一。 */
+/**
+ * 一张纸条下能点哪几种回应。等开奖的纸条有焦虑的也有报喜的，所以陪伴和恭喜各放两个；
+ * 多半是来骂的那两步把「帮你骂」排第一；还没面和等面试的把「撑住」排第一。
+ */
 export function reactionsFor(mood: string): ReactionType[] {
-  if (mood === 'good') return ['congrats', 'rub'];
+  if (mood === 'offer') return ['hug', 'same', 'congrats', 'rub'];
+  if (mood === 'prep' || mood === 'interview')
+    return ['hold', 'same', 'hug', 'curse'];
   const vent = MOODS.find(m => m.id === mood)?.vent;
   return vent
     ? ['curse', 'hug', 'same', 'hold']
@@ -455,40 +579,12 @@ export function isBereavement(text: string): boolean {
   return BEREAVEMENT_RE.test(String(text || '').replace(/\s+/g, ''));
 }
 
-// ---------- 今晚一问 ----------
-
-/** 14 个问题按天轮转：同一个问题两周后再出现时，之前的回答还在，栏目不会空。 */
-export const QUESTIONS: { id: string; text: string }[] = [
-  { id: 'q01', text: '这个秋招，哪一刻你最想把手机扔了？' },
-  { id: 'q02', text: '面试官说过的哪句话，你到现在还记得？' },
-  { id: 'q03', text: '如果可以对三个月前的自己说一句，你会说什么？' },
-  { id: 'q04', text: '今天最让你破防的一件小事是什么？' },
-  { id: 'q05', text: '你收到过最离谱的一封拒信长什么样？' },
-  { id: 'q06', text: '泡池子的时候，你都靠什么熬过去？' },
-  { id: 'q07', text: '最近一次觉得「我其实还行」是什么时候？' },
-  { id: 'q08', text: '家里人问「工作找得怎么样了」，你是怎么回的？' },
-  { id: 'q09', text: '看到同学晒 offer 的那一刻，你心里的第一句话是？' },
-  { id: 'q10', text: '有没有一场面试，出来之后你想原地消失？' },
-  { id: 'q11', text: '你最想骂却一直没骂出口的一句话是什么？' },
-  { id: 'q12', text: '这段时间，谁的一句话让你好受了一点？' },
-  { id: 'q13', text: '如果明天不用找工作，你最想干什么？' },
-  { id: 'q14', text: '今晚睡前，你想放下的一件事是什么？' },
-];
+// ---------- 日期 ----------
 
 /** 北京日期 YYYY-MM-DD */
 export function bjDay(now = new Date()): string {
   return new Date(now.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
-
-/** 今晚的问题（按北京日期轮转）。 */
-export function questionOfDay(now = new Date()): { id: string; text: string } {
-  const dayIndex = Math.floor((now.getTime() + 8 * 3600 * 1000) / 86400000);
-  return QUESTIONS[
-    ((dayIndex % QUESTIONS.length) + QUESTIONS.length) % QUESTIONS.length
-  ];
-}
-export const questionById = (id?: string | null) =>
-  QUESTIONS.find(q => q.id === id) || null;
 
 // ---------- 信息流排序 ----------
 
@@ -517,25 +613,21 @@ export function rankFeed<T extends RankInput>(rows: T[]): T[] {
   return [...rows].sort((a, b) => rankScore(b) - rankScore(a) || b.id - a.id);
 }
 
-// ---------- 按状态推荐（「给你」） ----------
+// ---------- 按状态推荐（「同一步」） ----------
 
 /**
- * 看的人现在的状态，全部来自 ta 自己在树洞里留下的东西：
- * 今天（或最近）签到的心情、最近一张纸条写完选的感受、身份标签里的方向。
+ * 看的人现在的状态：走到哪一步是 ta 自己选的，其余来自 ta 在树洞里留下的东西
+ * （最近一次写完选的感受、身份标签里的方向）。
  */
 export interface ViewerState {
   mood?: Mood;
-  /** 心情从哪来：今天签到 / 这几天签到过 / 最近写的纸条 */
-  moodFrom?: 'today' | 'recent' | 'note';
-  /** 最近一次写完说「还是堵着」，或者连着几天都是低落的心情 */
+  /** 最近一次写完说「还是堵着」 */
   stuck?: boolean;
   /** 身份标签里的方向，如「后端」 */
   field?: string;
-  /** 北京时间深夜（23 点到 5 点） */
-  night?: boolean;
 }
 
-export type RecWhy = 'same' | 'field' | 'turn' | 'unanswered' | 'night';
+export type RecWhy = 'same' | 'field' | 'turn' | 'unanswered';
 
 export interface RecInput extends RankInput {
   mood: Mood;
@@ -547,13 +639,13 @@ export interface RecInput extends RankInput {
   mine: boolean;
 }
 
-/** 处境相近的心情：等结果的一组，心里乱的一组 */
-const MOOD_KIN: Mood[][] = [
-  ['fail', 'pool', 'ghost'],
-  ['sleepless', 'compare', 'annoyed'],
-];
-export const kinMood = (a: Mood, b: Mood) =>
-  a !== b && MOOD_KIN.some(g => g.includes(a) && g.includes(b));
+/** 相邻的两步处境相近：刚走过的和马上要走到的 */
+const STAGE_ORDER: Mood[] = ['prep', 'apply', 'interview', 'result', 'offer'];
+export const kinMood = (a: Mood, b: Mood) => {
+  const i = STAGE_ORDER.indexOf(a);
+  const j = STAGE_ORDER.indexOf(b);
+  return i >= 0 && j >= 0 && Math.abs(i - j) === 1;
+};
 
 /** 「27 届 · 后端」→「后端」。只有届别没有方向的不算。 */
 export function fieldOf(tag?: string | null): string | undefined {
@@ -565,15 +657,11 @@ export function fieldOf(tag?: string | null): string | undefined {
   return parts[parts.length - 1] || undefined;
 }
 
-export function isNight(now = new Date()): boolean {
-  const hour = new Date(now.getTime() + 8 * 3600 * 1000).getUTCHours();
-  return hour >= 23 || hour < 5;
-}
-
 /**
- * 「给你」的打分。单位和 rankScore 一样是「小时」：加 168 相当于让一周前的纸条和刚发的并排，
- * 所以这一屏最前面基本都是和看的人处境相同的，其次才是新旧。
- * 「真实纸条三天内没人回应就顶在前面」这条不变，状态加的分盖不过它。
+ * 按状态排的打分。单位和 rankScore 一样是「小时」。
+ * 和看的人走到同一步的整组排在最前（加一万小时，再老的也盖不过）；
+ * 其余的里面，相邻的一步靠前一点，再按新旧。
+ * 「真实纸条三天内没人回应就往前顶」这条不变：同一步里它排第一，别的步里它排在那一组的最前。
  */
 export function recommendScore(
   n: RecInput,
@@ -581,37 +669,34 @@ export function recommendScore(
 ): { score: number; why?: RecWhy } {
   let score = rankScore(n);
   let why: RecWhy | undefined;
+  let same = false;
   const set = (w: RecWhy) => {
     if (!why) why = w;
   };
   if (n.mine) return { score: score - 480 };
   if (s.mood) {
-    if (n.mood === s.mood) {
-      score += 168;
-      set('same');
+    // 自己写状态的人各有各的处境，不算「同一步」
+    if (n.mood === s.mood && s.mood !== 'custom') {
+      score += 10000;
+      same = true;
     } else if (kinMood(n.mood, s.mood)) score += 48;
-    // 自己正难受的时候，别人的好消息往后放一放；「被比下去了」的人放得更后
-    if (s.mood !== 'good' && n.mood === 'good')
-      score -= s.mood === 'compare' ? 168 : 36;
-  } else if (s.night && n.mood === 'sleepless') {
-    score += 96;
-    set('night');
   }
-  if (s.stuck && n.moved && n.mood !== 'good') {
+  if (s.stuck && n.moved) {
     score += 96;
-    if (why !== 'same') why = 'turn';
+    set('turn');
   }
   if (s.field && n.field && n.field === s.field) {
     score += 60;
     set('field');
   }
-  // 还没人回应的真实纸条：按状态加的分盖不过它，仍然排在最前
+  // 还没人回应的真实纸条往前顶
   if (!n.isSeed && n.responses === 0 && n.ageHours < 72) {
     score += 168;
     set('unanswered');
   }
   if (n.reacted) score -= 120;
-  return { score, why };
+  // 「和你一样」垫底：标题已经说了是同一步的，纸条上有更有用的原因就说那个
+  return { score, why: why || (same ? 'same' : undefined) };
 }
 
 export function recommendFeed<T extends RecInput>(
@@ -667,25 +752,21 @@ export const IRIS_FIXED = {
 
 export function buildIrisPrompt(p: {
   mood: string;
+  moodText?: string | null;
   replyMode: string;
   content: string;
-  question?: string | null;
 }): {
   system: string;
   user: string;
 } {
   const wantAdvice = p.replyMode === 'advice';
-  const good = p.mood === 'good';
   const system = [
     '你是 Iris，一个 AI。你在「校招树洞」里给刚写完纸条的求职学生回一封很短的信。对方知道你是 AI。',
-    good
-      ? '这是一条好消息。真心替对方高兴，点出对方这一路不容易的地方，不要泼冷水，不要说教。'
-      : '对方是来发泄情绪的。你的任务只有一个：让对方觉得「有人完整地听见了，而且站在我这边」。',
+    '大多数纸条是来发泄情绪的。你的任务只有一个：让对方觉得「有人完整地听见了，而且站在我这边」。',
+    '如果纸条写的是一条好消息（拿到 offer、被捞、过了），就真心替对方高兴，点出这一路不容易的地方，不泼冷水，不说教，下面第 2、3 条改成：说一句你从纸条里看到的、对方做对了的事。',
     '写法：',
-    '1. 先用对方自己的话，把最扎心的那一件事和那种情绪说出来，说具体，不要说「我理解你的感受」这种空话。',
-    good
-      ? '2. 说一句你从纸条里看到的、对方做对了的事。'
-      : '2. 站在对方这边。处境确实离谱的，可以替对方骂两句处境（不骂具体的人，不出现公司名），语气像朋友。',
+    '1. 先用对方自己的话，把最扎心的那一件事和那种情绪说出来，说具体（岗位、第几轮、等了几天这些细节要用上），不要说「我理解你的感受」这种空话。',
+    '2. 站在对方这边。处境确实离谱的，可以替对方骂两句处境（不骂具体的人，不出现公司名），语气像朋友。',
     wantAdvice
       ? '3. 对方说了想听建议：给一条最小、今晚就能做的具体建议，只给一条。'
       : '3. 不要给建议，不要讲道理，不要说「加油」「一切都会好的」「塞翁失马」，不要劝对方换角度想。',
@@ -694,8 +775,7 @@ export function buildIrisPrompt(p: {
     '如果纸条里有伤害自己的念头，不要自己发挥，只回复两个字：转人工。',
   ].join('\n');
   const user = [
-    `心情：${moodLabel(p.mood) || '没选'}`,
-    p.question ? `对方在回答这个问题：${p.question}` : '',
+    `对方现在的状态：${moodLabel(p.mood, p.moodText) || '没选'}`,
     '纸条：',
     p.content.slice(0, 1800),
   ]
@@ -707,6 +787,7 @@ export function buildIrisPrompt(p: {
 /** 洞主和 Iris 接着聊：每一轮把纸条、回信和之前的对话一起给模型。 */
 export function buildTalkPrompt(p: {
   mood: string;
+  moodText?: string | null;
   replyMode: string;
   content: string;
   letter?: string | null;
@@ -726,7 +807,7 @@ export function buildTalkPrompt(p: {
     '如果对方提到伤害自己或不想活，不要自己发挥，只回复两个字：转人工。',
   ].join('\n');
   const lines = [
-    `心情：${moodLabel(p.mood) || '没选'}`,
+    `对方现在的状态：${moodLabel(p.mood, p.moodText) || '没选'}`,
     '对方写的纸条：',
     p.content.slice(0, 1200),
   ];

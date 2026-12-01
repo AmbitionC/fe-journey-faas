@@ -241,6 +241,43 @@ describe('MCP 计费（真 MySQL）', function () {
     assert.strictEqual(await b.fulfill(o.order_no, 'admin'), 'already');
   });
 
+  it('微信自报单：展示收款码后计时；没到账收回会员与点数并发站内信；申诉核实后恢复', async () => {
+    const b = new BillingStore(q);
+    const plan = findSku('member_month')!;
+    const o = await b.createOrder('uw', plan, phasePrice(plan, 'half'));
+    await b.markQrShown(o.order_no);
+    assert.ok((await b.secondsSinceQr(o.order_no)) < 5);
+    await b.reportPaid(o.order_no, 'uw');
+    assert.strictEqual(await b.fulfill(o.order_no, 'wechat:self_report'), 'ok');
+    const granted = await b.getAccount('uw');
+    assert.strictEqual(effectiveTier(granted), 'member');
+    assert.strictEqual(granted!.points, MEMBER_MONTHLY_POINTS);
+    // 支付宝到账单不能收回
+    const ali = await b.createOrder('uw', findSku('pack_100')!, 500);
+    await b.fulfill(ali.order_no, 'alipay:T9');
+    assert.strictEqual(await b.revokeSelfReported(ali.order_no, 'admin'), 'not_revocable');
+    assert.strictEqual(await b.revokeSelfReported(o.order_no, 'admin'), 'ok');
+    assert.strictEqual(await b.revokeSelfReported(o.order_no, 'admin'), 'not_revocable');
+    const after = await b.getAccount('uw');
+    assert.strictEqual(effectiveTier(after), 'free');
+    assert.strictEqual(after!.points, 100); // 只剩支付宝那单的加油包
+    assert.strictEqual((await b.getOrder(o.order_no)).status, 'revoked');
+    await b.addNotice('uw', '订单未到账，权益已收回', 'x', o.order_no);
+    // 同时进 Agent Journey 顶栏铃铛
+    const bell = await q("SELECT kind, text FROM user_notice WHERE user_id = 'uw'");
+    assert.deepStrictEqual([bell.length, bell[0].kind, bell[0].text], [1, 'order_revoked', '订单未到账，权益已收回']);
+    const ns = await b.unreadNotices('uw');
+    assert.strictEqual(ns.length, 1);
+    await b.readNotice('uw', Number(ns[0].id));
+    assert.strictEqual((await b.unreadNotices('uw')).length, 0);
+    assert.strictEqual(await b.markAppeal(o.order_no, 'uw'), true);
+    assert.strictEqual(await b.markAppeal(o.order_no, 'uw'), false);
+    assert.strictEqual(await b.restoreRevoked(o.order_no, 'admin'), true);
+    const back = await b.getAccount('uw');
+    assert.strictEqual(effectiveTier(back), 'member');
+    assert.strictEqual(back!.points, 100 + MEMBER_MONTHLY_POINTS);
+  });
+
   it('支付宝测试单：不在售、发货不加点不记流水、不计入营收', async () => {
     const b = new BillingStore(q);
     assert.strictEqual(findSellableSku('pay_test'), undefined);

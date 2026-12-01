@@ -32,6 +32,12 @@ export interface PayEvent {
   channel: 'alipay' | 'wechat';
   /** 一行人话的来源（下单入口 + 首触来源），见 attribution.describeEntry */
   source?: string | null;
+  /** 微信自报单已先按自报发放（无到账校验），邮件改为「先发放、请核对」 */
+  autoGranted?: boolean;
+  /** 用户收到「已收回」站内信后申诉称已付款 */
+  appeal?: boolean;
+  /** 管理后台一键核对链接 */
+  reviewUrl?: string | null;
 }
 
 type Query = (sql: string, params?: any[]) => Promise<any>;
@@ -111,11 +117,28 @@ export function render(
   const subject =
     ev.kind === 'paid'
       ? `${tag}收到付款 ¥${amount} · ${ev.skuName}`
+      : ev.appeal
+      ? `${tag}用户申诉：称已微信付款 ¥${amount} · ${ev.skuName}`
       : `${tag}待核对：用户称已微信付款 ¥${amount} · ${ev.skuName}`;
-  const lines = [
+  const head =
     ev.kind === 'paid'
       ? '支付宝已到账，点数/会员已自动发放。'
-      : '用户点了「我已支付」（微信扫码）。请到微信收款记录核对备注，确认到账后在后台「开发者服务 > 订单」点确认发放。',
+      : ev.appeal
+      ? '这笔单核对时判为没到账、权益已收回，用户申诉说确实付过款。请再到微信收款记录里核对一次。'
+      : ev.autoGranted
+      ? '用户点了「我已完成支付」（微信扫码），会员/点数已按自报先发放。请到微信收款记录里核对有没有这笔钱。'
+      : '用户点了「我已支付」（微信扫码）。请到微信收款记录核对，确认到账后在后台「开发者服务 > 订单」点确认发放。';
+  const lines = [
+    head,
+    ...(ev.reviewUrl
+      ? [
+          '',
+          `一键核对：${ev.reviewUrl}`,
+          ev.appeal
+            ? '打开后确认到账就点「已到账，恢复权益」。'
+            : '打开后点「已到账」或「没到账，收回」。收回会扣掉这一单的会员时长和点数，并给用户发站内信。',
+        ]
+      : []),
     '',
     `商品：${ev.skuName}`,
     `金额：¥${amount}`,
