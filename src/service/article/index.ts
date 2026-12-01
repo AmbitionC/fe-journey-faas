@@ -354,23 +354,18 @@ export class ArticleService {
   }
 
   /**
-   * 学习榜（本月）：按「本月在该模块读过的不同文章数」给登录用户排名。
+   * 学习榜（总榜）：按「累计在该模块读过的不同文章数」给登录用户排名。
+   * 2026-12-01 owner：产品生命周期只有几个月，不按月清零，全部时间累计。
    * 数据源复用 article_view_log（fingerprint 对登录用户即 userId/手机号），
    * inner join user 过滤游客；隐私：不外泄他人手机号，仅回昵称/头像/名次 + isMe。
    */
   async getLeaderboard(module: string, userId?: string) {
-    const now = new Date();
-    const monthStart = `${now.getFullYear()}-${String(
-      now.getMonth() + 1
-    ).padStart(2, '0')}-01`;
-
     const rows: Array<{ userId: string; cnt: string }> = await this.viewLogModel
       .createQueryBuilder('v')
       .select('v.fingerprint', 'userId')
       .addSelect('COUNT(DISTINCT v.articleKey)', 'cnt')
       .innerJoin(UserEntity, 'u', 'u.phoneNumber = v.fingerprint')
       .where('v.module = :module', { module })
-      .andWhere('v.viewDate >= :monthStart', { monthStart })
       .groupBy('v.fingerprint')
       .orderBy('cnt', 'DESC')
       .limit(120)
@@ -409,7 +404,7 @@ export class ArticleService {
 
     const top = ranked.slice(0, 20);
 
-    // 我的名次：在前 100 内直接取；否则单独算我的本月已读数（名次记为 null=未上榜）
+    // 我的名次：在前 100 内直接取；否则单独算我的累计已读数（名次记为 null=未上榜）
     let me: { rank: number | null; count: number } = { rank: null, count: 0 };
     if (userId) {
       const mine = ranked.find(r => r.isMe);
@@ -420,14 +415,13 @@ export class ArticleService {
           .createQueryBuilder('v')
           .select('COUNT(DISTINCT v.articleKey)', 'cnt')
           .where('v.module = :module', { module })
-          .andWhere('v.viewDate >= :monthStart', { monthStart })
           .andWhere('v.fingerprint = :userId', { userId })
           .getRawOne();
         me = { rank: null, count: Number(my?.cnt || 0) };
       }
     }
 
-    return { period: 'month', top, me };
+    return { period: 'all', top, me };
   }
 
   async upsertReadingState(p: {

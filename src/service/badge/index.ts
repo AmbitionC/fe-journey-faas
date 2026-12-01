@@ -197,10 +197,8 @@ export class BadgeService {
     return cands.length ? new Date(Math.min(...cands)) : null;
   }
 
-  /** 月度学习榜（知识点 / 面经）和刷题榜里，这个人本月的最好名次；不在前 10 返回 0 */
+  /** 学习榜（知识点 / 面经）和刷题榜（均为全部时间累计的总榜）里，这个人的最好名次；不在前 10 返回 0 */
   private async bestRank(userId: string): Promise<number> {
-    const monthStartDay = bjDay(new Date()).slice(0, 8) + '01';
-    const monthStart = new Date(`${monthStartDay}T00:00:00+08:00`);
     const boards: Array<Array<{ uid: string }>> = [];
     for (const module of ['knowledge', 'interview']) {
       boards.push(
@@ -209,8 +207,8 @@ export class BadgeService {
             this.q(
               `SELECT v.fingerprint uid, COUNT(DISTINCT v.articleKey) cnt FROM article_view_log v
                INNER JOIN \`user\` u ON u.phoneNumber = v.fingerprint
-               WHERE v.module = ? AND v.viewDate >= ? GROUP BY v.fingerprint ORDER BY cnt DESC LIMIT 30`,
-              [module, monthStartDay]
+               WHERE v.module = ? GROUP BY v.fingerprint ORDER BY cnt DESC LIMIT 30`,
+              [module]
             ),
           []
         )
@@ -222,9 +220,9 @@ export class BadgeService {
           this.q(
             `SELECT s.userId uid, COUNT(DISTINCT s.problemId) cnt, MAX(s.createTime) lastAt FROM algorithm_submission s
              INNER JOIN \`user\` u ON u.phoneNumber = s.userId
-             WHERE s.type = 'submit' AND s.status = 'accepted' AND s.createTime >= ?
+             WHERE s.type = 'submit' AND s.status = 'accepted'
              GROUP BY s.userId ORDER BY cnt DESC, lastAt ASC LIMIT 30`,
-            [monthStart]
+            []
           ),
         []
       )

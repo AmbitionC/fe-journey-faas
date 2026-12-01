@@ -11,7 +11,6 @@ import { AlgorithmProblemFlagEntity } from '../../entity/algorithm/problemFlag';
 import { UserEntity } from '../../entity/user';
 import { avatarSeedOf } from '../../common/avatar';
 import {
-  beijingMonthStart,
   isRankingExcluded,
   publicNickName,
 } from '../../common/leaderboard';
@@ -554,14 +553,13 @@ export class AlgorithmService {
   // ========== 刷题榜 ==========
 
   /**
-   * 刷题榜（本月，北京时间）：按「本月提交通过的不同题目数」给登录用户排名，
+   * 刷题榜（总榜）：按「累计提交通过的不同题目数」给登录用户排名，
+   * 2026-12-01 owner：产品生命周期只有几个月，不按月清零，全部时间累计。
    * 同题数时先达到的人在前（最后一次通过时间早的在前）。
    * 只算正式提交（type=submit），「运行」不算；inner join user 过滤掉已注销 / 脏数据。
    * 隐私：只回昵称（长数字打码）/ 头像 / 名次 + isMe，不回手机号。
    */
   async getLeaderboard(userId: string | null) {
-    const monthStart = beijingMonthStart();
-
     const rows: Array<{ userId: string; cnt: string }> =
       await this.submissionModel
         .createQueryBuilder('s')
@@ -571,7 +569,6 @@ export class AlgorithmService {
         .innerJoin(UserEntity, 'u', 'u.phoneNumber = s.userId')
         .where('s.type = :type', { type: 'submit' })
         .andWhere('s.status = :status', { status: 'accepted' })
-        .andWhere('s.createTime >= :monthStart', { monthStart })
         .groupBy('s.userId')
         .orderBy('cnt', 'DESC')
         .addOrderBy('lastAt', 'ASC')
@@ -622,14 +619,13 @@ export class AlgorithmService {
           .where('s.userId = :userId', { userId })
           .andWhere('s.type = :type', { type: 'submit' })
           .andWhere('s.status = :status', { status: 'accepted' })
-          .andWhere('s.createTime >= :monthStart', { monthStart })
-          .getRawOne();
+            .getRawOne();
         me = { rank: null, count: Number(my?.cnt || 0) };
       }
     }
 
     return {
-      period: 'month',
+      period: 'all',
       participants: ranked.length,
       top: ranked.slice(0, 10),
       me,

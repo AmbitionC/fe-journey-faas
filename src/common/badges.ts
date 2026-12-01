@@ -70,7 +70,7 @@ export const BADGE_SERIES: BadgeSeries[] = [
   { id: 'iris', name: '与 Iris 同行', desc: '和 AI 教练一起学' },
   { id: 'member', name: '月桂', desc: '会员身份与陪伴时长' },
   { id: 'invite', name: '同行者', desc: '带朋友一起来学' },
-  { id: 'rank', name: '榜上有名', desc: '月度排行榜' },
+  { id: 'rank', name: '榜上有名', desc: '排行榜' },
   { id: 'hidden', name: '彩蛋', desc: '藏起来的惊喜' },
 ];
 
@@ -467,7 +467,7 @@ export const BADGES: BadgeDef[] = [
     'rank',
     'silver',
     '榜上有名',
-    '进入月度学习榜或刷题榜前 10',
+    '进入学习榜或刷题榜前 10',
     'bestRank',
     10,
     'epic'
@@ -477,7 +477,7 @@ export const BADGES: BadgeDef[] = [
     'rank',
     'gold',
     '榜首',
-    '拿到月度学习榜或刷题榜第一',
+    '拿到学习榜或刷题榜第一',
     'bestRank',
     1,
     'legendary'
