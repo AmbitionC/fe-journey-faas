@@ -1441,34 +1441,40 @@ export class TreeholeStore {
       key: Exclude<keyof AdminStats['daily'][number], 'day'>
     ) => {
       for (const r of list) {
-        const d = daily.get(String(r.day));
+        const d = daily.get(String(r.bj_day));
         if (d) d[key] = num(r.n);
       }
     };
     const [notes, vents, reactions, comments, checkins] = await Promise.all([
       rows(
-        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_note
+        `SELECT ${dayOf('created_at')} AS bj_day, COUNT(*) n FROM treehole_note
           WHERE is_seed = 0 AND ${since('created_at')}${notIn(
           'user_id'
-        )} GROUP BY day`
+        )} GROUP BY bj_day`
       ),
       rows(
-        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_vent
-          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY day`
+        `SELECT ${dayOf('created_at')} AS bj_day, COUNT(*) n FROM treehole_vent
+          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY bj_day`
       ),
       rows(
-        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_reaction
-          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY day`
+        `SELECT ${dayOf(
+          'created_at'
+        )} AS bj_day, COUNT(*) n FROM treehole_reaction
+          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY bj_day`
       ),
       rows(
-        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_comment
+        `SELECT ${dayOf(
+          'created_at'
+        )} AS bj_day, COUNT(*) n FROM treehole_comment
           WHERE is_seed = 0 AND ${since('created_at')}${notIn(
           'user_id'
-        )} GROUP BY day`
+        )} GROUP BY bj_day`
       ),
       rows(
-        `SELECT ${dayOf('created_at')} AS day, COUNT(*) n FROM treehole_checkin
-          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY day`
+        `SELECT ${dayOf(
+          'created_at'
+        )} AS bj_day, COUNT(*) n FROM treehole_checkin
+          WHERE ${since('created_at')}${notIn('user_id')} GROUP BY bj_day`
       ),
     ]);
     fill(notes, 'notes');
@@ -1592,10 +1598,10 @@ export class TreeholeStore {
         rows(
           `SELECT ${dayOf(
             'createTime'
-          )} AS day, COUNT(DISTINCT userId) n FROM event_log
+          )} AS bj_day, COUNT(DISTINCT userId) n FROM event_log
             WHERE event = 'treehole_view' AND ${since('createTime')}${notIn(
             'userId'
-          )}${notAdminPage} GROUP BY day`
+          )}${notAdminPage} GROUP BY bj_day`
         ),
         rows(
           `SELECT COUNT(*) n, SUM(d >= 2) r FROM (
