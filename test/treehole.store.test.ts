@@ -204,7 +204,9 @@ describe('树洞（真 MySQL）', function () {
     const priv = await svc.createNote('77', { mood: 'annoyed', content: '只写给自己看的一张纸条', visibility: 'private' });
     await assert.rejects(() => svc.adminReply('9', { noteId: priv.id, content: '在' }), /没有公开/);
     // 管理后台能看到没公开的纸条，用户端别人看不到
-    assert.strictEqual((await svc.adminNote(priv.id)).note.id, priv.id);
+    const seen = await svc.adminNote(priv.id);
+    assert.strictEqual(seen.note.id, priv.id);
+    assert.strictEqual(seen.note.visibility, 'private');
     await assert.rejects(() => svc.detail(priv.id, '9'), /不在了/);
   });
 

@@ -883,8 +883,13 @@ export class TreeholeService {
   async adminNote(id: number) {
     const store = await this.ready();
     const d = await store.noteDetail(id, undefined, true);
-    if (!d) throw R.error('没有这张纸条');
-    return d;
+    const row = d && (await store.noteRow(id));
+    if (!d || !row) throw R.error('没有这张纸条');
+    // 用户端只有洞主本人拿得到状态；管理后台要靠它判断能不能回帖
+    return {
+      ...d,
+      note: { ...d.note, status: row.status, visibility: row.visibility },
+    };
   }
 
   /**
