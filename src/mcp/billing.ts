@@ -612,6 +612,27 @@ export class BillingStore {
               "SELECT user_id FROM mcp_points_ledger WHERE reason IN ('pack', 'plan_grant', 'admin'))"
           );
         }
+        // 微信扫码临时收款（2026-12-01）：记录这一单最近一次展示收款码的时间，
+        // 「我已支付」后的确认等待按它在库里算（不在前端倒计时），补列同上。
+        const orderCols = await this.q(
+          "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mcp_order'"
+        );
+        const orderNames = new Set(
+          (orderCols || []).map((c: any) => String(c.COLUMN_NAME || c.column_name))
+        );
+        if (!orderNames.has('qr_at'))
+          await this.q('ALTER TABLE mcp_order ADD COLUMN qr_at DATETIME NULL');
+        // 站内信（2026-12-01）：目前只用于「微信付款核对未到账、权益已收回」的通知
+        await this.q(`CREATE TABLE IF NOT EXISTS mcp_notice (
+          id BIGINT AUTO_INCREMENT PRIMARY KEY,
+          user_id VARCHAR(64) NOT NULL,
+          title VARCHAR(64) NOT NULL,
+          body VARCHAR(1000) NOT NULL,
+          ref VARCHAR(64) NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          read_at DATETIME NULL,
+          KEY idx_mcp_notice_user (user_id, read_at)
+        ) DEFAULT CHARSET=utf8mb4`);
       })().catch(e => {
         this.schemaReady = null;
         throw e;
@@ -935,6 +956,25 @@ export class BillingStore {
   }
 
   /** 用户点「我已支付」：pending → self_reported（只能改自己的单）。 */
+  /** 给用户展示微信收款码时调用：从这一刻起算确认等待（只对待付款的单生效）。 */
+  async markQrShown(orderNo: string): Promise<void> {
+    await this.ensureSchema();
+    await this.q(
+      "UPDATE mcp_order SET qr_at = NOW() WHERE order_no = ? AND status = 'pending'",
+      [orderNo]
+    );
+  }
+
+  /** 距最近一次展示收款码过了多少秒（没记过就按下单时间），用库里的时钟算。 */
+  async secondsSinceQr(orderNo: string): Promise<number> {
+    await this.ensureSchema();
+    const rows = await this.q(
+      'SELECT TIMESTAMPDIFF(SECOND, COALESCE(qr_at, created_at), NOW()) AS s FROM mcp_order WHERE order_no = ?',
+      [orderNo]
+    );
+    return Number(rows?.[0]?.s ?? 0);
+  }
+
   async reportPaid(orderNo: string, userId: string): Promise<boolean> {
     await this.ensureSchema();
     const r = await this.q(
@@ -966,6 +1006,122 @@ export class BillingStore {
     else if (sku.points > 0)
       await this.addPoints(o.user_id, sku.points, 'pack', orderNo, sku.name);
     return 'ok';
+  }
+
+  /**
+   * 微信自报单核对后没到账：收回这一单发的会员时长与点数，订单记为 revoked。
+   * 只处理按自报发放的单（handled_by = wechat:self_report），支付宝到账单不会被误收回。
+   * 点数按这一单实际入账的数收回，余额不够就扣到 0；会员按这一单的月数往回缩，缩到已过期即失效。
+   */
+  async revokeSelfReported(
+    orderNo: string,
+    actor: string,
+    note?: string
+  ): Promise<'ok' | 'not_found' | 'not_revocable'> {
+    await this.ensureSchema();
+    const o = await this.getOrder(orderNo);
+    if (!o) return 'not_found';
+    const r = await this.q(
+      "UPDATE mcp_order SET status = 'revoked', handled_by = ?, note = ? WHERE order_no = ? AND status = 'paid' AND handled_by = 'wechat:self_report'",
+      [
+        actor.slice(0, 128),
+        (note || '微信核对未到账，已收回').slice(0, 255),
+        orderNo,
+      ]
+    );
+    if (Number(r?.affectedRows ?? 0) === 0) return 'not_revocable';
+    const sku = findSku(o.sku);
+    const granted = await this.q(
+      "SELECT COALESCE(SUM(delta), 0) n FROM mcp_points_ledger WHERE user_id = ? AND ref = ? AND reason IN ('plan_grant', 'pack')",
+      [o.user_id, orderNo]
+    );
+    const pts = Math.max(0, Number(granted?.[0]?.n || 0));
+    if (sku?.kind === 'plan') {
+      await this.q(
+        'UPDATE mcp_account SET tier_expire_at = DATE_SUB(tier_expire_at, INTERVAL ? MONTH) WHERE user_id = ? AND tier_expire_at IS NOT NULL',
+        [sku.months || 1, o.user_id]
+      );
+      await this.q(
+        'UPDATE mcp_account SET monthly_points = 0, next_grant_at = NULL WHERE user_id = ? AND (tier_expire_at IS NULL OR tier_expire_at <= NOW())',
+        [o.user_id]
+      );
+    }
+    const acc = await this.read(o.user_id);
+    const take = Math.min(pts, acc ? acc.points : 0);
+    if (take > 0)
+      await this.q(
+        'UPDATE mcp_account SET points = points - ?, trial_points = LEAST(trial_points, points) WHERE user_id = ?',
+        [take, o.user_id]
+      );
+    await this.ledger(
+      o.user_id,
+      -take,
+      'revoke',
+      orderNo,
+      `${sku?.name || o.sku} 未到账，收回`
+    );
+    return 'ok';
+  }
+
+  /** 收回后又核实到账（用户申诉）：恢复成已付款并重新发放这一单的权益。 */
+  async restoreRevoked(orderNo: string, actor: string): Promise<boolean> {
+    await this.ensureSchema();
+    const o = await this.getOrder(orderNo);
+    if (!o) return false;
+    const r = await this.q(
+      "UPDATE mcp_order SET status = 'paid', handled_by = 'wechat:self_report', note = ? WHERE order_no = ? AND status = 'revoked'",
+      [`申诉核实到账，已恢复（${actor}）`.slice(0, 255), orderNo]
+    );
+    if (Number(r?.affectedRows ?? 0) === 0) return false;
+    const sku = findSku(o.sku);
+    if (sku?.kind === 'plan') await this.applyPlan(o.user_id, sku, orderNo);
+    else if (sku && sku.points > 0)
+      await this.addPoints(o.user_id, sku.points, 'pack', orderNo, sku.name);
+    return true;
+  }
+
+  /** 用户对「已收回」申诉称已付款；同一单只记一次。 */
+  async markAppeal(orderNo: string, userId: string): Promise<boolean> {
+    await this.ensureSchema();
+    const r = await this.q(
+      "UPDATE mcp_order SET note = '用户申诉：称已付款' WHERE order_no = ? AND user_id = ? AND status = 'revoked' AND (note IS NULL OR note <> '用户申诉：称已付款')",
+      [orderNo, userId]
+    );
+    return Number(r?.affectedRows ?? 0) > 0;
+  }
+
+  /** 核对过已到账：只在备注里记一笔，不动权益。 */
+  async markVerified(orderNo: string, actor: string): Promise<boolean> {
+    await this.ensureSchema();
+    const r = await this.q(
+      "UPDATE mcp_order SET note = ? WHERE order_no = ? AND status = 'paid'",
+      [`已核对到账（${actor}）`.slice(0, 255), orderNo]
+    );
+    return Number(r?.affectedRows ?? 0) > 0;
+  }
+
+  async addNotice(userId: string, title: string, body: string, ref?: string) {
+    await this.ensureSchema();
+    await this.q(
+      'INSERT INTO mcp_notice (user_id, title, body, ref) VALUES (?, ?, ?, ?)',
+      [userId, title.slice(0, 64), body.slice(0, 1000), ref || null]
+    );
+  }
+
+  async unreadNotices(userId: string) {
+    await this.ensureSchema();
+    return this.q(
+      'SELECT id, title, body, ref, created_at FROM mcp_notice WHERE user_id = ? AND read_at IS NULL ORDER BY id ASC LIMIT 20',
+      [userId]
+    );
+  }
+
+  async readNotice(userId: string, id: number) {
+    await this.ensureSchema();
+    await this.q(
+      'UPDATE mcp_notice SET read_at = NOW() WHERE user_id = ? AND id = ? AND read_at IS NULL',
+      [userId, id]
+    );
   }
 
   async reject(
