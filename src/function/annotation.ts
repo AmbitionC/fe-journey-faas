@@ -15,6 +15,12 @@ import {
   CreateAnnotationDTO,
   QueryAnnotationsDTO,
   DeleteAnnotationDTO,
+  AnnotationPrivateDTO,
+  AnnotationLikeDTO,
+  AnnotationRepliesDTO,
+  AnnotationReplyDTO,
+  AnnotationReplyDeleteDTO,
+  AnnotationReportDTO,
 } from '../dto/annotation';
 
 @Provide()
@@ -78,6 +84,102 @@ export class AnnotationHTTPService {
     const data = await this.annotationService.deleteAnnotation(
       body.id,
       this.loginUserId()
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '想法设为仅自己可见 / 公开',
+    functionName: 'setAnnotationPrivate',
+    name: 'setAnnotationPrivate',
+    path: '/article/annotation/private',
+    method: 'post',
+  })
+  async setPrivate(@Body(ALL) body: AnnotationPrivateDTO) {
+    const data = await this.annotationService.setPrivate(
+      body.id,
+      this.loginUserId(),
+      !!body.private
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '给想法 / 回复点赞（再点取消）',
+    functionName: 'likeAnnotation',
+    name: 'likeAnnotation',
+    path: '/article/annotation/like',
+    method: 'post',
+  })
+  async like(@Body(ALL) body: AnnotationLikeDTO) {
+    const data = await this.annotationService.toggleLike(
+      this.loginUserId(),
+      body.type,
+      body.id,
+      body.path
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '一条想法下的回复',
+    functionName: 'annotationReplies',
+    name: 'annotationReplies',
+    path: '/article/annotation/replies',
+    method: 'get',
+  })
+  @NoAuth()
+  async replies(@Query(ALL) query: AnnotationRepliesDTO) {
+    const data = await this.annotationService.listReplies(
+      Number(query.annotationId),
+      (this.ctx as any).userInfo?.userId || ''
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '回复想法',
+    functionName: 'replyAnnotation',
+    name: 'replyAnnotation',
+    path: '/article/annotation/reply',
+    method: 'post',
+  })
+  async reply(@Body(ALL) body: AnnotationReplyDTO) {
+    const data = await this.annotationService.addReply(
+      this.loginUserId(),
+      body
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '删除回复',
+    functionName: 'deleteAnnotationReply',
+    name: 'deleteAnnotationReply',
+    path: '/article/annotation/reply/delete',
+    method: 'post',
+  })
+  async deleteReply(@Body(ALL) body: AnnotationReplyDeleteDTO) {
+    const data = await this.annotationService.deleteReply(
+      body.id,
+      this.loginUserId()
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '举报想法 / 回复',
+    functionName: 'reportAnnotation',
+    name: 'reportAnnotation',
+    path: '/article/annotation/report',
+    method: 'post',
+  })
+  async report(@Body(ALL) body: AnnotationReportDTO) {
+    const data = await this.annotationService.report(
+      this.loginUserId(),
+      body.type,
+      body.id,
+      body.reason || ''
     );
     return { success: true, data };
   }
