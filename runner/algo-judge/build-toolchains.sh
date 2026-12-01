@@ -36,6 +36,7 @@ if [ ! -x "$OUT/jdk/bin/java" ]; then
   rm -rf "$OUT/jdk"
   /tmp/judge-jdk/bin/jlink --add-modules java.base,java.compiler,jdk.compiler,jdk.zipfs,java.logging,jdk.unsupported \
     --strip-debug --no-man-pages --no-header-files --compress=zip-6 --generate-cds-archive --output "$OUT/jdk"
+  python3 deref_links.py "$OUT/jdk"
 fi
 
 if [ ! -x "$OUT/python/bin/python3" ]; then
