@@ -1,4 +1,4 @@
-import { Inject, Provide } from '@midwayjs/core';
+import { Config, Inject, Provide } from '@midwayjs/core';
 import { InjectEntityModel, TypeORMDataSourceManager } from '@midwayjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { ArticleAnnotationEntity } from '../../entity/articleAnnotation';
@@ -17,6 +17,7 @@ import {
   lineKey,
   ReplyRow,
 } from './social';
+import { AnnotationAdmin } from './admin';
 
 export const SOCIAL_LIMITS = {
   /** 想法 + 回复，每人每天 */
@@ -68,6 +69,10 @@ export class AnnotationService {
 
   @Inject()
   publicProfileService: PublicProfileService;
+
+  /** 内部 / 自测账号（和增长看板同一份名单），统计时排除 */
+  @Config('growthInternalUserIds')
+  internalUserIds: string[];
 
   /** 测试替身入口 */
   socialStore: AnnotationSocialStore | null = null;
@@ -586,5 +591,44 @@ export class AnnotationService {
       }
     }
     return { success: true };
+  }
+
+  // ---------- 管理后台（front-end-journey-manager「划线互动」页） ----------
+
+  private async admin(): Promise<AnnotationAdmin> {
+    const store = this.social;
+    await store.ensureSchema();
+    return new AnnotationAdmin(store.q);
+  }
+
+  async adminQueue() {
+    return (await this.admin()).queue();
+  }
+
+  async adminReview(body: { type?: string; id?: number; action?: string }) {
+    const type = body.type === 'reply' ? 'reply' : 'note';
+    const action = body.action === 'restore' ? 'restore' : 'remove';
+    const id = Number(body.id);
+    if (!id) throw R.error('缺少 id');
+    const res = await (await this.admin()).review(type, id, action);
+    if (action === 'remove') {
+      if (type === 'note') await this.noticeService?.retract(`idea:${id}:`);
+      else {
+        const r = await this.social.reply(id);
+        if (r)
+          for (const k of ['r', 'rr', 'rl'])
+            await this.noticeService?.retract(
+              `idea:${r.annotation_id}:${k}:${id}`
+            );
+      }
+    }
+    return res;
+  }
+
+  async adminStats(days: unknown) {
+    return (await this.admin()).stats(
+      Number(days) || 7,
+      this.internalUserIds || []
+    );
   }
 }
