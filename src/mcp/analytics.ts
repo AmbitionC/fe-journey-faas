@@ -369,7 +369,7 @@ export class Analytics {
       ids
     );
     const ordered = await userSet(
-      `SELECT DISTINCT user_id FROM mcp_order WHERE sku <> 'pay_test' AND ${inList(
+      `SELECT DISTINCT user_id FROM mcp_order WHERE sku <> 'pay_test' AND status <> 'test' AND ${inList(
         'user_id'
       )}`,
       ids
@@ -564,7 +564,7 @@ export class Analytics {
         )
         .filter(h => h >= 0);
       const orders = await this.q(
-        `SELECT user_id, status, created_at FROM mcp_order WHERE sku <> 'pay_test' AND user_id IN (${ph})`,
+        `SELECT user_id, status, created_at FROM mcp_order WHERE sku <> 'pay_test' AND status <> 'test' AND user_id IN (${ph})`,
         ids
       );
       const firstEx = new Map(ex.map(r => [String(r.user_id), ms(r.at)]));
@@ -761,6 +761,7 @@ export class Analytics {
         "LEFT JOIN mcp_event c ON c.event = 'order_created' AND c.id = (SELECT MIN(c2.id) FROM mcp_event c2 " +
         "WHERE c2.event = 'order_created' AND JSON_UNQUOTE(JSON_EXTRACT(c2.props, '$.orderNo')) = JSON_UNQUOTE(JSON_EXTRACT(p.props, '$.orderNo'))) " +
         "WHERE p.event = 'order_paid' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.props, '$.sku')), '') <> 'pay_test' " +
+        "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(p.props, '$.orderNo')), '') NOT IN (SELECT order_no FROM mcp_order WHERE status = 'test') " +
         'AND p.created_at >= DATE_SUB(NOW(), INTERVAL ? DAY) ORDER BY p.id DESC LIMIT 200',
       [d]
     );
@@ -819,6 +820,8 @@ export class Analytics {
         "COUNT(DISTINCT user_id) users, SUM(COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(props, '$.amountCents')) AS SIGNED), 0)) cents FROM mcp_event " +
         "WHERE event IN ('order_created','pay_link_issued','order_reported','order_paid','order_rejected') " +
         "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.sku')), '') <> 'pay_test' " +
+        // 标成内部测试单的订单（mcp_order.status = 'test'）整条链路的事件都不算
+        "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(props, '$.orderNo')), '') NOT IN (SELECT order_no FROM mcp_order WHERE status = 'test') " +
         'AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY) GROUP BY event, channel',
       [d]
     );
