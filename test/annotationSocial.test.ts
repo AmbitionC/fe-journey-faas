@@ -57,8 +57,16 @@ describe('划线社交（真 MySQL）', function () {
         rows.find(r => String(r.id) === String(id)) || null,
       save: async (r: any) => {
         const res = await q(
-          'INSERT INTO article_annotation (userId, type, createTime) VALUES (?, ?, NOW())',
-          [r.userId, r.type]
+          `INSERT INTO article_annotation (userId, type, articleKey, module, selectedText, noteContent, createTime)
+           VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+          [
+            r.userId,
+            r.type,
+            r.articleKey,
+            r.module,
+            r.selectedText,
+            r.noteContent,
+          ]
         );
         const row = { ...r, id: String(res.insertId), createTime: new Date() };
         rows.push(row);
@@ -121,7 +129,19 @@ describe('划线社交（真 MySQL）', function () {
       return rows;
     };
     await q(`CREATE TABLE article_annotation (
-      id INT AUTO_INCREMENT PRIMARY KEY, userId VARCHAR(20), type VARCHAR(10), createTime DATETIME)`);
+      id INT AUTO_INCREMENT PRIMARY KEY, userId VARCHAR(20), type VARCHAR(10),
+      articleKey VARCHAR(100), module VARCHAR(20), selectedText TEXT, noteContent TEXT, createTime DATETIME)`);
+    await q(
+      `CREATE TABLE \`user\` (id INT PRIMARY KEY, phoneNumber VARCHAR(20), nickName VARCHAR(50))`
+    );
+    await q('INSERT INTO `user` VALUES (1, ?, ?), (2, ?, ?), (3, ?, ?)', [
+      A,
+      '小A',
+      B,
+      '13800000002',
+      C,
+      '小C',
+    ]);
     notices = new NoticeStore(q);
   });
 
@@ -304,6 +324,50 @@ describe('划线社交（真 MySQL）', function () {
       s.addReply(E, { annotationId: Number(ideaA.id), content: '路过' }),
       /不在了/
     );
+  });
+
+  it('管理后台：队列里有被举报的和危机词收起的，恢复 / 移除后出队；数据按天汇总', async () => {
+    const s = service();
+    const { items, overview } = await s.adminQueue();
+    const note = items.find(
+      i => i.type === 'note' && i.id === Number(ideaA.id)
+    )!;
+    assert.strictEqual(note.reports, 3);
+    assert.deepStrictEqual(note.reasons, ['广告']);
+    assert.strictEqual(note.author, '小A');
+    assert.strictEqual(note.authorPhone, '138****0001');
+    const crisis = items.find(i => i.type === 'reply' && i.why === 'crisis')!;
+    assert.ok(crisis.content.includes('不想活'));
+    assert.strictEqual(overview.pending, items.length);
+
+    await s.adminReview({
+      type: 'note',
+      id: Number(ideaA.id),
+      action: 'restore',
+    });
+    assert.ok(
+      (await s.getAnnotations('k1', 'knowledge')).some(i => i.id === ideaA.id)
+    );
+    await s.adminReview({ type: 'reply', id: crisis.id, action: 'remove' });
+    const after = await s.adminQueue();
+    assert.strictEqual(after.items.length, 0);
+    // 已处理过的举报不再计数：再来一个人举报只算 1
+    await s.report('13800000006', 'note', Number(ideaA.id), '');
+    assert.ok(
+      (await s.getAnnotations('k1', 'knowledge')).some(i => i.id === ideaA.id)
+    );
+
+    const st = await s.adminStats(7);
+    assert.strictEqual(st.series.length, 7);
+    assert.ok(st.totals.ideas >= 2);
+    assert.ok(st.totals.likes >= 1);
+    assert.ok(st.people >= 3);
+    assert.strictEqual(st.topArticles[0].articleKey, 'k1');
+    assert.ok(st.notices.some(n => n.kind === 'idea_reply'));
+    // 内部账号不算
+    (s as any).internalUserIds = [A, B, C];
+    const inner = await s.adminStats(7);
+    assert.strictEqual(inner.totals.ideas, 0);
   });
 
   it('删想法：回复、赞、相关通知一起清掉', async () => {

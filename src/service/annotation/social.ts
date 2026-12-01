@@ -41,7 +41,7 @@ export function lineKey(text: string): string {
 export class AnnotationSocialStore {
   private schemaReady: Promise<void> | null = null;
 
-  constructor(private q: QueryFn) {}
+  constructor(readonly q: QueryFn) {}
 
   ensureSchema(): Promise<void> {
     if (!this.schemaReady) {

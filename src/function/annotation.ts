@@ -11,6 +11,8 @@ import { Context } from '@midwayjs/faas';
 import { AnnotationService } from '../service/annotation';
 import { NoAuth } from '../decorator/noAuth';
 import { R } from '../common/base.error.utils';
+import { RedisService } from '@midwayjs/redis';
+import { assertAdmin } from '../common/admin.guard';
 import {
   CreateAnnotationDTO,
   QueryAnnotationsDTO,
@@ -30,6 +32,9 @@ export class AnnotationHTTPService {
 
   @Inject()
   annotationService: AnnotationService;
+
+  @Inject()
+  redisService: RedisService;
 
   /**
    * 只认登录态，不认请求体里的 userId：这些路径在网关层并不强制登录（见 middleware/auth.ts），
@@ -181,6 +186,50 @@ export class AnnotationHTTPService {
       body.id,
       body.reason || ''
     );
+    return { success: true, data };
+  }
+
+  // ---- 以下接口只给管理后台（front-end-journey-manager 的「划线互动」页）用 ----
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '划线互动：举报与待审队列',
+    functionName: 'annotationAdminQueue',
+    name: 'annotationAdminQueue',
+    path: '/article/annotation/admin/queue',
+    method: 'get',
+  })
+  @NoAuth()
+  async adminQueue() {
+    await assertAdmin(this.ctx, this.redisService);
+    const data = await this.annotationService.adminQueue();
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '划线互动：处理举报（恢复 / 移除）',
+    functionName: 'annotationAdminReview',
+    name: 'annotationAdminReview',
+    path: '/article/annotation/admin/review',
+    method: 'post',
+  })
+  @NoAuth()
+  async adminReview(@Body(ALL) body: any) {
+    await assertAdmin(this.ctx, this.redisService);
+    const data = await this.annotationService.adminReview(body || {});
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '划线互动：数据看板',
+    functionName: 'annotationAdminStats',
+    name: 'annotationAdminStats',
+    path: '/article/annotation/admin/stats',
+    method: 'get',
+  })
+  @NoAuth()
+  async adminStats(@Query('days') days: string) {
+    await assertAdmin(this.ctx, this.redisService);
+    const data = await this.annotationService.adminStats(days);
     return { success: true, data };
   }
 }
