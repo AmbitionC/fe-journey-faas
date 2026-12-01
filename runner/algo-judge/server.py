@@ -397,6 +397,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write('[algo-judge] ' + (fmt % args) + '\n')
 
+    def _read_body(self, limit):
+        """兼容 content-length 和分块传输（FC 网关转发时可能用后者）。"""
+        if 'chunked' in (self.headers.get('transfer-encoding') or '').lower():
+            chunks, total = [], 0
+            while True:
+                size = int(self.rfile.readline().split(b';')[0].strip() or b'0', 16)
+                if size == 0:
+                    while self.rfile.readline() not in (b'\r\n', b'\n', b''):
+                        pass
+                    break
+                total += size
+                if total > limit:
+                    raise ValueError('too large')
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline()
+            return b''.join(chunks)
+        length = int(self.headers.get('content-length') or 0)
+        if length > limit:
+            raise ValueError('too large')
+        return self.rfile.read(length) if length > 0 else b''
+
     def do_GET(self):
         if self.path.rstrip('/') in ('', '/health'):
             return self._send(200, health())
@@ -408,13 +429,15 @@ class Handler(BaseHTTPRequestHandler):
         given = self.headers.get('x-judge-token') or ''
         if not TOKEN or not hmac.compare_digest(given.encode(), TOKEN.encode()):
             return self._send(401, {'error': 'unauthorized'})
-        length = int(self.headers.get('content-length') or 0)
-        if length <= 0 or length > 8 * 1024 * 1024:
+        try:
+            raw = self._read_body(8 * 1024 * 1024)
+        except ValueError:
             return self._send(413, {'error': 'body too large'})
         try:
-            payload = json.loads(self.rfile.read(length).decode('utf-8'))
-        except Exception:  # noqa: BLE001
-            return self._send(400, {'error': 'invalid json'})
+            payload = json.loads(raw.decode('utf-8'))
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(f'[algo-judge] bad body ({len(raw)} bytes, {dict(self.headers)!r}): {exc!r}\n')
+            return self._send(400, {'error': 'invalid json', 'bytes': len(raw)})
         try:
             status, body = judge(payload if isinstance(payload, dict) else {})
         except Exception as exc:  # noqa: BLE001

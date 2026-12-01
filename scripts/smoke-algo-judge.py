@@ -25,6 +25,7 @@ def post(body, token=TOKEN, timeout=90):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
+        print(f'HTTP {e.code}: {e.read()[:500]!r}')
         return e.code, None
 
 
