@@ -317,7 +317,8 @@ export class TreeholeStore {
    * offsetMin 为负是「过去」，为正是之后才到点出现的（墙不会停更）。返回本次新写入的张数。
    *
    * 换了一批初始内容时（key 不在这一版里的），旧的那些撤掉；但有真人回应或评论过的留着，
-   * 不让别人点过、回过的纸条凭空消失。
+   * 不让别人点过、回过的纸条凭空消失。例外：正文和这一版某一张一模一样的旧纸条也撤
+   * （那是两批 key 撞上时被换过正文的，留着就是墙上两张一样的，评论还对不上）。
    */
   async seedMissing(seeds: SeedNote[]): Promise<number> {
     await this.ensureSchema();
@@ -325,8 +326,9 @@ export class TreeholeStore {
       'SELECT id, seed_key, content, parent_id, status FROM treehole_note WHERE is_seed = 1'
     )) as any[];
     // 管理后台把初始内容整体下架之后，新补进来的也保持下架
+    const shown = rows.filter(r => String(r.status) !== 'removed');
     const allHidden =
-      rows.length > 0 && rows.every(r => String(r.status) === 'hidden');
+      shown.length > 0 && shown.every(r => String(r.status) === 'hidden');
     const keep = new Set<string>();
     for (const s of seeds) {
       keep.add(s.key);
@@ -351,6 +353,23 @@ export class TreeholeStore {
         ).map(r => num(r.note_id))
       );
       const gone = stale.filter(id => !touched.has(id));
+      // 留下来的里面，正文和这一版撞了的：从墙上拿掉（库里留痕，真人的回应还在）
+      const current = new Set(seeds.map(x => x.content));
+      const dup = rows
+        .filter(
+          r =>
+            touched.has(num(r.id)) &&
+            String(r.status) !== 'removed' &&
+            current.has(String(r.content))
+        )
+        .map(r => num(r.id));
+      if (dup.length)
+        await this.q(
+          `UPDATE treehole_note SET status = 'removed' WHERE is_seed = 1 AND (id IN (${marks(
+            dup.length
+          )}) OR parent_id IN (${marks(dup.length)}))`,
+          [...dup, ...dup]
+        );
       if (gone.length) {
         await this.q(
           `DELETE FROM treehole_comment WHERE is_seed = 1 AND note_id IN (${marks(

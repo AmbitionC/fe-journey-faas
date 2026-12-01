@@ -1,7 +1,7 @@
 import * as assert from 'assert';
 import { TreeholeService } from '../src/service/treehole';
 import { IRIS_FIXED, LIMITS } from '../src/service/treehole/rules';
-import { SEED_NOTES } from '../src/service/treehole/seedData';
+import { SEED_BATCH, SEED_NOTES } from '../src/service/treehole/seedData';
 
 /**
  * 树洞的读写流程对着真 MySQL 测（可见性、计数、通知、审核流转都在 SQL 里）。
@@ -486,7 +486,7 @@ describe('树洞（真 MySQL）', function () {
   });
 
   it('初始内容改了文案：已经写进库的同步过来，状态不动', async () => {
-    const [seed] = await q("SELECT id, content FROM treehole_note WHERE seed_key = 'p01'");
+    const [seed] = await q("SELECT id, content FROM treehole_note WHERE seed_key = ?", [`${SEED_BATCH}p01`]);
     await q('UPDATE treehole_note SET content = ? WHERE id = ?', [`${seed.content}。`, seed.id]);
     await q("UPDATE treehole_comment SET content = CONCAT(content, '。') WHERE is_seed = 1 AND note_id = ?", [seed.id]);
     assert.strictEqual(await svc.store.seedMissing(SEED_NOTES), 0);
@@ -532,28 +532,44 @@ describe('树洞（真 MySQL）', function () {
   });
 
   it('换了一批初始内容：旧的撤掉，有真人回应或评论过的留着；整体下架时新补的也保持下架', async () => {
-    const add = async (key: string) => {
-      const r = await q("INSERT INTO treehole_note (user_id, alias, mood, content, status, is_seed, seed_key, publish_at) VALUES ('seed', '旧纸条', 'result', ?, 'approved', 1, ?, NOW())", [`上一版的初始内容 ${key}`, key]);
+    const add = async (key: string, content = `上一版的初始内容 ${key}`) => {
+      const r = await q("INSERT INTO treehole_note (user_id, alias, mood, content, status, is_seed, seed_key, publish_at) VALUES ('seed', '旧纸条', 'result', ?, 'approved', 1, ?, NOW())", [content, key]);
       await q("INSERT INTO treehole_comment (note_id, user_id, alias, content, is_seed) VALUES (?, 'seed', '路人', '抱抱', 1)", [r.insertId]);
       await q("INSERT INTO treehole_note (user_id, alias, mood, content, status, is_seed, seed_key, parent_id, publish_at) VALUES ('seed', '旧纸条', 'result', '上一版的后续', 'approved', 1, ?, ?, NOW())", [`${key}:f`, r.insertId]);
       return Number(r.insertId);
     };
-    const plain = await add('zz01');
-    const reacted = await add('zz02');
-    const commented = await add('zz03');
+    // 上一批的 key 没有批次号（p01、f01…），和这一批去掉批次号之后是撞的
+    const plain = await add('p01');
+    const reacted = await add('p02');
+    const commented = await add('f01');
+    // 12/01 那次撞 key 留下的：旧纸条被换上了这一版的正文，还有真人回应过
+    const clobbered = await add('r01', SEED_NOTES.find(s => s.key === `${SEED_BATCH}r01`)!.content);
     await svc.react('2', { noteId: reacted, type: 'hug' });
     await svc.comment('2', { noteId: commented, content: '抱抱你' });
+    await svc.react('2', { noteId: clobbered, type: 'hug' });
     assert.strictEqual(await svc.store.seedMissing(SEED_NOTES), 0);
-    const left = await q("SELECT seed_key FROM treehole_note WHERE seed_key LIKE 'zz%' ORDER BY seed_key");
-    assert.deepStrictEqual(left.map((r: any) => r.seed_key), ['zz02', 'zz02:f', 'zz03', 'zz03:f']);
+    const left = await q("SELECT seed_key, status FROM treehole_note WHERE seed_key NOT LIKE ? ORDER BY seed_key", [`${SEED_BATCH}%`]);
+    assert.deepStrictEqual(
+      left.map((r: any) => `${r.seed_key} ${r.status}`),
+      ['f01 approved', 'f01:f approved', 'p02 approved', 'p02:f approved', 'r01 removed', 'r01:f removed']
+    );
     const [{ n }] = await q('SELECT COUNT(*) n FROM treehole_comment WHERE note_id = ?', [plain]);
     assert.strictEqual(Number(n), 0);
-    // 这一版的一张都没少
-    const [{ m }] = await q("SELECT COUNT(*) m FROM treehole_note WHERE is_seed = 1 AND parent_id IS NULL AND seed_key NOT LIKE 'zz%'");
-    assert.strictEqual(Number(m), SEED_NOTES.length);
-    await q("DELETE FROM treehole_reaction WHERE note_id IN (?, ?)", [reacted, commented]);
-    await q("DELETE FROM treehole_comment WHERE note_id IN (?, ?)", [reacted, commented]);
-    await q("DELETE FROM treehole_note WHERE seed_key LIKE 'zz%'");
+    await assert.rejects(() => svc.detail(clobbered, '2'), /不在了/);
+    // 这一版的一张都没少，正文也没被动过
+    const mineNow = await q('SELECT seed_key, content, mood FROM treehole_note WHERE is_seed = 1 AND parent_id IS NULL AND seed_key LIKE ?', [`${SEED_BATCH}%`]);
+    assert.strictEqual(mineNow.length, SEED_NOTES.length);
+    for (const row of mineNow) {
+      const seed = SEED_NOTES.find(s => s.key === row.seed_key)!;
+      assert.deepStrictEqual([row.content, row.mood], [seed.content, seed.mood], row.seed_key);
+    }
+    // 再跑一遍不出错、不重复处理
+    assert.strictEqual(await svc.store.seedMissing(SEED_NOTES), 0);
+    const ids = [plain, reacted, commented, clobbered];
+    await q(`DELETE FROM treehole_reaction WHERE note_id IN (${ids.join()})`);
+    await q(`DELETE FROM treehole_comment WHERE note_id IN (${ids.join()})`);
+    await q(`DELETE FROM treehole_notice WHERE note_id IN (${ids.join()})`).catch(() => undefined);
+    await q('DELETE FROM treehole_note WHERE is_seed = 1 AND seed_key NOT LIKE ?', [`${SEED_BATCH}%`]);
   });
 
   it('数据看板：内容数据来自树洞的表，行为数据来自埋点；内部账号和初始内容不算', async () => {
