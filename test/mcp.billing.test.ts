@@ -241,6 +241,9 @@ describe('MCP 计费（真 MySQL）', function () {
     assert.strictEqual(after!.points, 100); // 只剩支付宝那单的加油包
     assert.strictEqual((await b.getOrder(o.order_no)).status, 'revoked');
     await b.addNotice('uw', '订单未到账，权益已收回', 'x', o.order_no);
+    // 同时进 Agent Journey 顶栏铃铛
+    const bell = await q("SELECT kind, text FROM user_notice WHERE user_id = 'uw'");
+    assert.deepStrictEqual([bell.length, bell[0].kind, bell[0].text], [1, 'order_revoked', '订单未到账，权益已收回']);
     const ns = await b.unreadNotices('uw');
     assert.strictEqual(ns.length, 1);
     await b.readNotice('uw', Number(ns[0].id));

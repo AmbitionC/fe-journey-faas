@@ -948,7 +948,8 @@ export async function handleBillingAdmin(
           o.user_id,
           '复核通过，权益已恢复',
           `你的「${findSku(o.sku)?.name || o.sku}」订单（${orderNo}）复核到账，会员和点数已恢复，抱歉给你添麻烦了。`,
-          orderNo
+          orderNo,
+          'order_restored'
         );
       await track(rt, { event: 'order_restored', props: { orderNo } });
     }

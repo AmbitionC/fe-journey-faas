@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto';
+import { NoticeStore } from '../service/notice/store';
 import { QueryFn, Product } from './store';
 import { SITES, rechargeLink } from './sites';
 
@@ -1100,12 +1101,33 @@ export class BillingStore {
     return Number(r?.affectedRows ?? 0) > 0;
   }
 
-  async addNotice(userId: string, title: string, body: string, ref?: string) {
+  /**
+   * 站内信：两站登录后弹窗（mcp_notice），同时进 Agent Journey 顶栏铃铛的消息中心（user_notice）。
+   * 铃铛那份是附带效果，写不进不影响弹窗。
+   */
+  async addNotice(
+    userId: string,
+    title: string,
+    body: string,
+    ref?: string,
+    kind: 'order_revoked' | 'order_restored' = 'order_revoked'
+  ) {
     await this.ensureSchema();
     await this.q(
       'INSERT INTO mcp_notice (user_id, title, body, ref) VALUES (?, ?, ?, ?)',
       [userId, title.slice(0, 64), body.slice(0, 1000), ref || null]
     );
+    try {
+      await new NoticeStore(this.q).push({
+        userId,
+        kind,
+        text: title,
+        excerpt: body,
+        link: '/membership',
+      });
+    } catch (e: any) {
+      console.warn('[mcp] 铃铛消息写入失败', e?.message);
+    }
   }
 
   async unreadNotices(userId: string) {
