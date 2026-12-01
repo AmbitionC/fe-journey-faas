@@ -21,6 +21,13 @@ import {
   pricing,
 } from '../src/mcp/selfServe';
 
+// 这组用例验证支付宝正常收款时的行为；2026-12-01 起线上默认是「支付宝暂停 + 微信扫码自报即发」，
+// 那套行为见 mcp.payFallback.test.ts。
+const PAY_ENV = ['ALIPAY_PAUSED', 'WECHAT_QR_ENABLED', 'WECHAT_TRUST_REPORT'];
+before(() => PAY_ENV.forEach(k => (process.env[k] = '0')));
+after(() => PAY_ENV.forEach(k => delete process.env[k]));
+
+
 /**
  * 支付宝网页收款：用本地生成的两对密钥分别扮演「我们的应用」和「支付宝」，
  * 不连支付宝网关也能把签名、验签、金额核对、发货幂等全部走一遍。

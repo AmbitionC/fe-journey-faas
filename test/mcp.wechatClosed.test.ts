@@ -1,6 +1,13 @@
 import * as assert from 'assert';
-import { handleSelfServe, pricing, WECHAT_QR_ENABLED } from '../src/mcp/selfServe';
+import { handleSelfServe, pricing, wechatQrEnabled } from '../src/mcp/selfServe';
 import { fakeAlipayCfg } from './fakeAlipay';
+
+// 这组用例验证支付宝正常收款时的行为；2026-12-01 起线上默认是「支付宝暂停 + 微信扫码自报即发」，
+// 那套行为见 mcp.payFallback.test.ts。
+const PAY_ENV = ['ALIPAY_PAUSED', 'WECHAT_QR_ENABLED', 'WECHAT_TRUST_REPORT'];
+before(() => PAY_ENV.forEach(k => (process.env[k] = '0')));
+after(() => PAY_ENV.forEach(k => delete process.env[k]));
+
 
 /** 微信收款关闭（owner 2026-11-04「微信没有后台检验，微信的付费通道都先关闭」）。 */
 
@@ -32,7 +39,7 @@ async function post(r: any, path: string, body: any) {
 
 describe('微信收款关闭', () => {
   it('开关是关的；价目只给支付宝，超过单笔限额的年卡显示缺货、不可买', () => {
-    assert.strictEqual(WECHAT_QR_ENABLED, false);
+    assert.strictEqual(wechatQrEnabled(), false);
     const p = pricing(HALF, true, 5000, 'agent');
     assert.deepStrictEqual(p.payChannels, ['alipay']);
     const year = p.skus.find(s => s.sku === 'member_year')!;

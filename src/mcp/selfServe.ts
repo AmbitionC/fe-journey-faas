@@ -39,12 +39,23 @@ import { isProduct, payReturnUrl, siteOf } from './sites';
  *   用户跳回时再主动查一次单兜底（见 ./alipay.ts）。
  * - 个人微信收款码：已关闭（owner 2026-11-04「微信没有后台检验，微信的付费通道都先关闭」）。
  *   超过支付宝单笔限额的商品（年卡）标「暂时缺货」、不能下单；用户自报「我已支付」接口一律拒绝。
- *   以前下的微信单管理员仍可在后台人工确认发放。要重开把 WECHAT_QR_ENABLED 改回 true。
+ *   以前下的微信单管理员仍可在后台人工确认发放。开关见下方 wechatQrEnabled()。
+ * 2026-12-01 owner：支付宝收款额度被调为 0（网站未备案，30 天试用到期），临时方案——
+ *   支付宝置灰（alipayPaused()，环境变量 ALIPAY_PAUSED=0 可关，对用户说「购买人数较多、额度不足」），微信收款码重开；
+ *   用户扫码后前端等 30 秒才能点「我已支付」，点了即发放（wechatTrustReport()，WECHAT_TRUST_REPORT=0 可关，不做到账校验），
+ *   handled_by 记 `wechat:self_report`，事后可在后台按此对账。备案恢复额度后两个开关改回即可。
  * 两条路都只调 fulfill（幂等），handled_by 记 `alipay:<支付宝交易号>` 或管理员标识，后台据此区分渠道。
  */
 
 const PAY_QR = 'https://www.agent-journey.cn/payment.png';
-export const WECHAT_QR_ENABLED = false;
+/** 微信收款码（2026-11-04 关、12-01 临时重开）；环境变量 WECHAT_QR_ENABLED=0 可关。 */
+export const wechatQrEnabled = () => process.env.WECHAT_QR_ENABLED !== '0';
+/** 用户点「我已支付」即发放（不等人工核对）。只在支付宝不可用的临时期打开。 */
+export const wechatTrustReport = () => process.env.WECHAT_TRUST_REPORT !== '0';
+/** 支付宝暂停收款（额度被调为 0）；置灰并给出下面的说明。 */
+export const alipayPaused = () => process.env.ALIPAY_PAUSED !== '0';
+export const ALIPAY_PAUSED_NOTICE =
+  '近期购买人数较多，支付宝收款额度暂时不足，请先用微信扫码支付';
 export const SOLD_OUT_MESSAGE = '该商品暂时缺货，可以先选其他套餐';
 
 /** 没有可用收款方式的商品（未开通支付宝，或超过支付宝单笔限额且微信已关）显示缺货。 */
@@ -53,7 +64,7 @@ export function soldOut(
   alipay: boolean,
   alipayMaxCents: number
 ): boolean {
-  if (WECHAT_QR_ENABLED) return false;
+  if (wechatQrEnabled()) return false;
   if (!alipay) return true;
   return alipayMaxCents > 0 && amountCents > alipayMaxCents;
 }
@@ -85,9 +96,11 @@ export function pricing(
   const phase = currentPhase(now);
   return {
     payChannels: [
-      ...(alipay ? ['alipay'] : []),
-      ...(WECHAT_QR_ENABLED ? ['wechat_qr'] : []),
+      ...(alipay && !alipayPaused() ? ['alipay'] : []),
+      ...(wechatQrEnabled() ? ['wechat_qr'] : []),
     ],
+    // 支付宝暂停时的说明（前端把支付宝按钮置灰并显示这句）；null＝没暂停
+    alipayPaused: alipay && alipayPaused() ? ALIPAY_PAUSED_NOTICE : null,
     // 支付宝单笔限额（元）；null＝不限或未开通支付宝。超过的商品 soldOut=true。
     alipayMaxYuan: alipay && alipayMaxCents > 0 ? alipayMaxCents / 100 : null,
     currency: 'CNY',
@@ -300,7 +313,7 @@ function alipayUrlOf(
   site: Product = 'agent',
   returnPath?: unknown
 ): string | null {
-  if (!rt.alipay || !PAYABLE.includes(o.status)) return null;
+  if (!rt.alipay || alipayPaused() || !PAYABLE.includes(o.status)) return null;
   if (alipayOverLimit(rt, o)) return null;
   const sku = findSku(o.sku);
   return pagePayUrl(rt.alipay, {
@@ -572,7 +585,7 @@ export async function handleSelfServe(
         data: {
           ...orderView({ ...o, created_at: o.created_at || null }),
           alipayUrl: payUrl,
-          ...(WECHAT_QR_ENABLED
+          ...(wechatQrEnabled()
             ? {
                 qr: PAY_QR,
                 howToPay: `微信扫码支付 ¥${(
@@ -580,6 +593,7 @@ export async function handleSelfServe(
                 ).toFixed(2)}，转账备注填写 ${payCode(
                   o.order_no
                 )}，付完点「我已支付」。`,
+                alipayPaused: rt.alipay && alipayPaused() ? ALIPAY_PAUSED_NOTICE : null,
               }
             : {}),
         },
@@ -587,7 +601,7 @@ export async function handleSelfServe(
     }
 
     if (path === '/mcp/me/orders/paid' && method === 'POST') {
-      if (!WECHAT_QR_ENABLED)
+      if (!wechatQrEnabled())
         return send(res, 410, {
           success: false,
           code: 'wechat_closed',
@@ -618,12 +632,18 @@ export async function handleSelfServe(
           source: describeEntry(src?.entry),
         });
       }
-      if (rt.autoFulfill) await fulfillTracked(rt, orderNo, 'auto');
+      const instant = wechatTrustReport() || rt.autoFulfill;
+      if (instant)
+        await fulfillTracked(
+          rt,
+          orderNo,
+          wechatTrustReport() ? 'wechat:self_report' : 'auto'
+        );
       const o = await rt.billing.getOrder(orderNo);
       return send(res, 200, {
         success: true,
         data: orderView(o),
-        message: rt.autoFulfill
+        message: instant
           ? '已到账发放'
           : '已收到你的支付声明，核对到账后自动发放（通常 12 小时内）',
       });
@@ -633,6 +653,12 @@ export async function handleSelfServe(
     if (path === '/mcp/me/orders/alipay' && method === 'POST') {
       if (!rt.alipay)
         return send(res, 400, { success: false, message: '支付宝收款未开通' });
+      if (alipayPaused())
+        return send(res, 400, {
+          success: false,
+          code: 'alipay_paused',
+          message: ALIPAY_PAUSED_NOTICE,
+        });
       const o = await rt.billing.getOrder(String(data.orderNo || ''));
       if (!o || o.user_id !== userId)
         return send(res, 404, { success: false, message: '订单不存在' });
@@ -647,7 +673,7 @@ export async function handleSelfServe(
                   2
                 )} 超过支付宝单笔限额 ¥${(rt.alipay!.maxCents / 100).toFixed(
                   0
-                )}，${WECHAT_QR_ENABLED ? '请改用微信扫码' : '暂时缺货'}`
+                )}，${wechatQrEnabled() ? '请改用微信扫码' : '暂时缺货'}`
               : '订单已处理，无需再付款',
         });
       await track(rt, {
