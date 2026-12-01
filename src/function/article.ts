@@ -288,7 +288,7 @@ export class ArticleHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
-    description: '学习榜（本月，按已读篇数）',
+    description: '学习榜（总榜，按累计已读篇数）',
     functionName: 'getLeaderboard',
     name: 'getLeaderboard',
     path: '/article/leaderboard',

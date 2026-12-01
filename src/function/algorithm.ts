@@ -103,7 +103,7 @@ export class AlgorithmHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
-    description: '刷题榜（本月，按通过题数；未登录也可看）',
+    description: '刷题榜（总榜，按累计通过题数；未登录也可看）',
     functionName: 'getAlgoLeaderboard',
     name: 'getAlgoLeaderboard',
     path: '/algorithm/leaderboard',
