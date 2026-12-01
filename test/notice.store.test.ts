@@ -181,7 +181,7 @@ describe('消息中心（真 MySQL）', function () {
     const { items } = await notice.list(D, {});
     assert.strictEqual(items[0].kind, 'th_comment');
     assert.strictEqual(items[0].link, `/treehole/n/${noteId}`);
-    assert.ok(items[0].excerpt.startsWith('投了四十家'));
+    assert.strictEqual(items[0].excerpt, '我也是，十月底才开始有面试');
     assert.strictEqual(items[0].actorName, '');
     await th.readNotices(D);
     assert.strictEqual((await notice.unread(D)).total, 0);

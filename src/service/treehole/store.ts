@@ -1088,7 +1088,9 @@ export class TreeholeStore {
     userId: string,
     kind: string,
     noteId: number,
-    text: string
+    text: string,
+    /** 铃铛里显示的那句话；不给就用纸条原文（评论会给评论内容） */
+    excerpt?: string
   ): Promise<void> {
     if (!userId || userId === 'seed') return;
     await this.ensureSchema();
@@ -1108,11 +1110,15 @@ export class TreeholeStore {
       );
     }
     if (this.onNotify) {
-      const note = (await this.q(
-        'SELECT LEFT(content, 120) AS c FROM treehole_note WHERE id = ?',
-        [noteId]
-      ).catch(() => [])) as any[];
-      await this.onNotify(userId, kind, noteId, text, note[0]?.c || '').catch(
+      let quote = excerpt || '';
+      if (!quote) {
+        const note = (await this.q(
+          'SELECT LEFT(content, 120) AS c FROM treehole_note WHERE id = ?',
+          [noteId]
+        ).catch(() => [])) as any[];
+        quote = note[0]?.c || '';
+      }
+      await this.onNotify(userId, kind, noteId, text, quote).catch(
         () => undefined
       );
     }

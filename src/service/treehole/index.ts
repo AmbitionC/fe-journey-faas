@@ -735,7 +735,8 @@ export class TreeholeService {
         String(row.user_id),
         'comment',
         Number(row.id),
-        '有人回了你的纸条'
+        '有人回了你的纸条',
+        maskCompanies(raw).slice(0, 120)
       );
     }
     return {
