@@ -25,7 +25,7 @@ import {
 } from '../../common/badges';
 
 /** 徽章插画整体换新的上线时刻（见 BadgeService.artReplayAt）；换新画的那次发布里填上 */
-export const BADGE_ART_REPLAY_AT: Date | null = null;
+export const BADGE_ART_REPLAY_AT: Date | null = new Date('2026-12-02T11:30:00Z');
 
 export interface UserBadgeRow {
   badgeId: string;

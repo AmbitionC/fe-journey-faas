@@ -237,6 +237,7 @@ describe('徽章发放', () => {
 
   it('判定只发新达标的，未读的返回给前端；看过后不再返回；佩戴只能戴已获得的', async () => {
     const { svc, writes } = fakeService(tables, ['origin-signup']);
+    svc.artReplayAt = null; // 重放另有用例，这里只看正常发放
     const r1 = await svc.check('13900000000');
     assert.ok(!writes.includes('origin-signup'));
     for (const id of [
