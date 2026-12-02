@@ -27,8 +27,6 @@ export const TRIAL_PROJECTS: Record<string, TrialProject> = {
   'general-agent': { scenarios: ['store', 'shop'], memberDaily: 10, tokenEstimate: { store: 200_000, shop: 30_000 } },
   // 现场跑一轮进化（第一级提示词 / 第三级配置），场景定义在 runner/project-trial/eval-evolve/trial/plugin.py
   'eval-evolve': { scenarios: ['evolve-prompt', 'evolve-config', 'evolve-mismatch'], memberDaily: 2, tokenEstimate: { 'evolve-prompt': 800_000, 'evolve-config': 450_000, 'evolve-mismatch': 150_000 } },
-  // 现场跑一轮完整的增长活动（卖点→人群→素材→审核→试投→归因→进化），场景定义在 runner/project-trial/ecom-growth/trial/plugin.py
-  'ecom-growth': { scenarios: ['campaign'], memberDaily: 3, tokenEstimate: { campaign: 130_000 } },
 };
 
 /** 现场运行每次都要调真模型，只对会员开放；非会员看前端的示例回放（不经过后端）。次数按项目分开计 */

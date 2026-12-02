@@ -35,7 +35,7 @@ def load_brain():
     return module
 
 
-evo, growth, brain = load("eval-evolve"), load("ecom-growth"), load_brain()
+evo, brain = load("eval-evolve"), load_brain()
 PELICAN = ("做一个单文件网页 app/pelican.html：用内联 SVG 画一只鹈鹕沿海边骑自行车的侧视动画。"
            "车是标准菱形车架，两个轮子带辐条；鹈鹕坐实在车座上，身体白色偏圆，长脖子，橙黄色长喙加下垂的喉囊，翅膀向前扶着车把。"
            "两条腿各分大腿、小腿两段，用 JS 每帧按踏板位置算出膝盖，脚始终踩在踏板上；曲柄、车轮和路面后退的速度要对得上。"
@@ -62,7 +62,6 @@ STORE_TASKS = {
 RUNNERS = {**{name: (lambda emit, sc=sc: evo.run_evolution(sc, emit),
                      ("no_change", "rejected") if name == "evolve-mismatch" else "admitted")
               for name, sc in evo.SCENARIOS.items()},
-           **{name: (lambda emit, sc=sc: growth.run_campaign(sc, emit), "finished") for name, sc in growth.SCENARIOS.items()},
            **{name: (lambda emit, task=task: brain.run_trial(brain.SCENARIOS["store"], task, emit), "finished")
               for name, task in STORE_TASKS.items()}}
 

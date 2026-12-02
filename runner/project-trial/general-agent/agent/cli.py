@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from .build import build_coding_agent
+from .extensions.api import discover_extensions
 from .extensions.commands import discover_commands, parse
 from .extensions.mcp_client import mount_all
 from .kernel.permission import Answer, Rule
@@ -100,7 +101,9 @@ async def main_async(args: argparse.Namespace) -> int:
         OpenAICompatModel(), cwd, rules=rules, headless=headless,
         asker=None if headless else ask_in_terminal,
         session_file=session_file, on_event=render, max_turns=args.max_turns,
-        memory_db=MEMORY_DB, hooks=True)
+        memory_db=MEMORY_DB, hooks=True,
+        # 项目目录里的扩展和命令行点名的扩展都加载：和钩子一样，是用户自己放在本机的代码
+        extensions=[*discover_extensions(cwd), *(Path(p).resolve() for p in args.ext)])
     mcp_file = cwd / ".agent" / "mcp.json"
     mcp_sessions = []
     if mcp_file.is_file():
@@ -119,7 +122,7 @@ async def interact(agent, args, headless, cwd, session_file) -> int:
         outcome = await agent.run(args.prompt)
         print(f"\n{DIM}[{outcome.stopped} · {outcome.turns} 轮 · 输入 {outcome.usage.input} 输出 {outcome.usage.output}]{RESET}")
         return 0 if outcome.stopped == "finished" else 1
-    commands = discover_commands(cwd / ".agent" / "commands")
+    commands = {**agent.extensions.commands, **discover_commands(cwd / ".agent" / "commands")}
     print(f"{BOLD}通用 Agent · 编程模式{RESET}  项目目录 {cwd}\n输入任务开始，Ctrl+C 中断当前任务，输入 exit 退出，/help 看命令。")
 
     async def confirm(plan: str) -> str | None:
@@ -167,6 +170,8 @@ def main() -> None:
     p.add_argument("--allow", action="append", default=[], metavar="PATTERN",
                    help="放行匹配的命令，如 --allow 'pytest *'，可重复")
     p.add_argument("--max-turns", type=int, default=40)
+    p.add_argument("--ext", action="append", default=[], metavar="FILE",
+                   help="加载一个扩展（带 setup(api) 的 .py 文件），可重复；项目的 .agent/extensions/*.py 会自动加载")
     p.add_argument("--dream", action="store_true", help="整理长期记忆（合并重复、清掉过时、改好标题）后退出")
     sys.exit(asyncio.run(main_async(p.parse_args())))
 
