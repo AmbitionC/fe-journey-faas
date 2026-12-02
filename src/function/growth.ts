@@ -58,9 +58,15 @@ export class GrowthHTTPService {
   ): Promise<any> {
     // 与 /content/sync 同一套密钥头：免登录、无验证码、无 token 过期，
     // 便于外部（如 AI 助手/脚本）一次拉全复盘所需数据。仅返回聚合数字，不含任何个人信息。
+    // 2026-12-02 起管理员登录态也可以导出（同为只读聚合）：
+    // 复盘的 Agent 在 owner 已登录的浏览器里就能拉全量，不必再找密钥。
     const secret = this.ctx.headers['x-sync-secret'];
     if (!this.syncSecret || secret !== this.syncSecret) {
-      throw R.unauthorizedError('导出需要有效的 x-sync-secret');
+      try {
+        await assertAdmin(this.ctx, this.redisService);
+      } catch {
+        throw R.unauthorizedError('导出需要有效的 x-sync-secret 或管理员登录');
+      }
     }
     const days = Number(query?.days) > 0 ? Number(query.days) : 7;
     // 可选：本次导出额外排除的账号（手机号，逗号分隔），与 config 的

@@ -219,6 +219,16 @@ export const EVENT_PROP_BREAKDOWN: [string, string, [string, string]?][] = [
   ['home_cta_click', 'cta'],
   ['home_cta_click', 'placement'],
   ['skill_entry_click', 'placement'],
+  // 会员下单漏斗（2026-12-02）：哪个入口点的开通、卡在哪（未登录 / 缺货 / 报错）、登录后续上了几单
+  ['member_cta', 'source'],
+  ['member_buy_blocked', 'reason'],
+  ['member_buy_resume', 'sku'],
+  ['pending_order_bar_click', 'sku'],
+  // 微信内打开（前端统一带 wx=1）：看会员页、开通、下单里各有多少人在微信里
+  ['page_view', 'wx'],
+  ['membership_view', 'wx'],
+  ['member_cta', 'wx'],
+  ['member_order_create', 'wx'],
 ];
 
 /**

@@ -186,4 +186,28 @@ describe('资料核实统计 SQL 回归（本地内存数据）', function () {
     assert.strictEqual(data.referral.name, 'referralSummary');
     assert.strictEqual(data.trialUsage.name, 'trialUsage');
   });
+
+  it('复盘导出：没有密钥时管理员登录态也能导，普通用户和未登录不行', async () => {
+    const make = (ctx: any) => {
+      const c = new GrowthHTTPService();
+      c.syncSecret = 'fixture-export-only';
+      c.ctx = ctx;
+      const stub: any = {};
+      for (const name of ['overview', 'funnel', 'pathFunnel', 'channels', 'daily', 'signupAudit', 'aiUsage', 'trialUsage', 'selfReportedOrders', 'manuallyVerifiedPdfOrders', 'unverifiedSelfReportedPdfOrders', 'legacyPaidPdfOrders', 'topPaths', 'landingSources', 'serviceModalOpens', 'skillSummary', 'eventBreakdown', 'referralSummary']) {
+        stub[name] = async () => ({ name });
+      }
+      c.growthService = stub;
+      c.metricsService = { overview: async () => ({}), events: async () => ({}) } as any;
+      return c;
+    };
+    const admin = make({ headers: {}, userInfo: { userId: 'a1', role: 'admin' } });
+    assert.strictEqual((await admin.exportReview({ days: 7 })).data.skill.name, 'skillSummary');
+    for (const ctx of [
+      { headers: {}, userInfo: { userId: 'u1', role: 'user' } },
+      { headers: {} },
+      { headers: { 'x-sync-secret': 'wrong' } },
+    ]) {
+      await assert.rejects(() => make(ctx).exportReview({ days: 7 }));
+    }
+  });
 });
