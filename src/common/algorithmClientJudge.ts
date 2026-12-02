@@ -9,7 +9,7 @@
 export const CLIENT_JUDGE_LANGUAGES = ['javascript', 'typescript'];
 
 export const CLIENT_JUDGE_UNSUPPORTED_MESSAGE =
-  '目前在线运行与提交只支持 JavaScript / TypeScript，其他语言稍后开放';
+  '这门语言的判题服务暂时不可用，请稍后再试，或先用 JavaScript / TypeScript 作答';
 
 export interface ClientCaseResult {
   actualOutput?: string;

@@ -130,6 +130,22 @@ jobs:
           ACCOUNT_ID: ${{ secrets.ALIBABA_CLOUD_ACCOUNT_ID }}
         run: bash scripts/deploy-code-runner.sh
 
+      # 算法题判题函数（C / C++ / Java / Python）：先部署并冒烟，通过后把地址/令牌写进 GITHUB_ENV 给主函数。
+      # 失败不阻断主函数发布（主函数拿不到地址时这几种语言照旧提示暂不可用）。判题代码没变时跳过打包上传。
+      - name: Cache algo-judge toolchains
+        uses: actions/cache@v4
+        with:
+          path: runner/algo-judge/toolchains
+          key: algo-judge-toolchains-${{ hashFiles('runner/algo-judge/build-toolchains.sh', 'runner/algo-judge/deref_links.py') }}
+      - name: Deploy algo-judge (+ smoke)
+        continue-on-error: true
+        env:
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+          AK_ID: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_ID }}
+          AK_SECRET: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_SECRET }}
+          ACCOUNT_ID: ${{ secrets.ALIBABA_CLOUD_ACCOUNT_ID }}
+        run: bash scripts/deploy-algo-judge.sh
+
       # 项目实战在线试用：先部署两个试用函数并冒烟（含真模型跑一遍示例任务），通过后把入口地址/票据密钥
       # 写进 GITHUB_ENV 给主函数。失败不阻断主函数发布（主函数拿不到地址时试用入口返回「暂时不可用」）。
       - name: Deploy project trial functions (+ smoke)

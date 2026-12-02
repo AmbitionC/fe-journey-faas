@@ -17,6 +17,13 @@ import {
 import { displayNickName } from '../../common/nickname';
 import { Judge0ClientService } from './judge0Client';
 import {
+  runSandboxJudge,
+  sandboxJudgeConfigured,
+  supportsSandboxJudge,
+  testResultsForStorage,
+} from './sandboxJudge';
+import { RedisService } from '@midwayjs/redis';
+import {
   CLIENT_JUDGE_UNSUPPORTED_MESSAGE,
   ClientCaseResult,
   gradeClientResults,
@@ -41,6 +48,9 @@ import {
 /** 面经引用匹配结果按面经索引版本缓存在进程内（索引本身 10 分钟失效）。 */
 let refsCache: { version: string; map: Map<string, InterviewRefs> } | null =
   null;
+
+/** 服务端判题每人每分钟的上限（运行 + 提交合计） */
+const JUDGE_RATE_PER_MINUTE = 20;
 
 @Provide()
 export class AlgorithmService {
@@ -77,6 +87,9 @@ export class AlgorithmService {
 
   @Inject()
   judge0ClientService: Judge0ClientService;
+
+  @Inject()
+  redisService: RedisService;
 
   @Inject()
   questionIndex: InterviewQuestionIndexService;
@@ -261,6 +274,70 @@ export class AlgorithmService {
     return this.tagModel.find({ order: { name: 'ASC' } });
   }
 
+  /**
+   * 在服务端判题：配了 Judge0 用 Judge0（全部语言）；否则 C / C++ / Java / Python 交给独立判题函数
+   * algo-judge。都不行返回 null，由调用方决定走浏览器判题（JS/TS）还是提示不支持。
+   */
+  private async judgeOnServer(
+    language: string,
+    code: string,
+    cases: Array<{ input: string; expectedOutput: string }>,
+    userId: string
+  ): Promise<{
+    judgeResult: {
+      results: any[];
+      allPassed: boolean;
+      totalRuntime: number;
+      maxMemory: number;
+    };
+    status: string;
+  } | null> {
+    if (this.judge0ClientService.isConfigured()) {
+      const judgeResult = await this.judge0ClientService.runTestCases(
+        code,
+        language,
+        cases
+      );
+      let status = 'accepted';
+      if (!judgeResult.allPassed) {
+        const failedResult = judgeResult.results.find(r => !r.passed);
+        if (failedResult?.error) {
+          status = failedResult.error.includes('compilation')
+            ? 'compile_error'
+            : 'runtime_error';
+        } else {
+          status = 'wrong_answer';
+        }
+      }
+      return { judgeResult, status };
+    }
+    if (supportsSandboxJudge(language) && sandboxJudgeConfigured()) {
+      await this.checkJudgeRate(userId);
+      try {
+        const judgeResult = await runSandboxJudge(language, code, cases);
+        return { judgeResult, status: judgeResult.status };
+      } catch (e) {
+        throw R.error((e as Error).message);
+      }
+    }
+    return null;
+  }
+
+  /** 每人每分钟最多判 JUDGE_RATE_PER_MINUTE 次；Redis 出问题时放行，不挡正常使用。 */
+  private async checkJudgeRate(userId: string) {
+    let count = 0;
+    try {
+      const key = `algo:judge:rate:${userId}:${Math.floor(Date.now() / 60000)}`;
+      count = await this.redisService.incr(key);
+      if (count === 1) await this.redisService.expire(key, 120);
+    } catch {
+      return;
+    }
+    if (count > JUDGE_RATE_PER_MINUTE) {
+      throw R.error('运行太频繁了，请一分钟后再试');
+    }
+  }
+
   async runCode(params: {
     problemId: number;
     language: string;
@@ -276,35 +353,24 @@ export class AlgorithmService {
 
     if (!sampleCases.length) throw R.error('该题目没有示例用例');
 
-    // 判题服务没接上：JS/TS 由浏览器本地运行，其他语言如实告知
-    if (!this.judge0ClientService.isConfigured()) {
+    const judged = await this.judgeOnServer(
+      language,
+      code,
+      sampleCases.map(tc => ({
+        input: tc.input,
+        expectedOutput: tc.expectedOutput,
+      })),
+      userId
+    );
+    // 服务端判不了：JS/TS 由浏览器本地运行，其他语言如实告知
+    if (!judged) {
       throw R.error(
         supportsClientJudge(language)
           ? '请刷新页面后重试（JavaScript / TypeScript 在浏览器内运行）'
           : CLIENT_JUDGE_UNSUPPORTED_MESSAGE
       );
     }
-
-    const judgeResult = await this.judge0ClientService.runTestCases(
-      code,
-      language,
-      sampleCases.map(tc => ({
-        input: tc.input,
-        expectedOutput: tc.expectedOutput,
-      }))
-    );
-
-    let status = 'accepted';
-    if (!judgeResult.allPassed) {
-      const failedResult = judgeResult.results.find(r => !r.passed);
-      if (failedResult?.error) {
-        status = failedResult.error.includes('compilation')
-          ? 'compile_error'
-          : 'runtime_error';
-      } else {
-        status = 'wrong_answer';
-      }
-    }
+    const { judgeResult, status } = judged;
 
     const submission = new AlgorithmSubmissionEntity();
     submission.type = 'run';
@@ -316,8 +382,11 @@ export class AlgorithmService {
     submission.runtime = judgeResult.totalRuntime;
     submission.memory = judgeResult.maxMemory;
     submission.errorMessage =
-      judgeResult.results.find(r => r.error)?.error || null;
-    submission.testResults = JSON.stringify(judgeResult.results);
+      String(judgeResult.results.find(r => r.error)?.error || '').slice(
+        0,
+        8000
+      ) || null;
+    submission.testResults = testResultsForStorage(judgeResult.results);
 
     await this.submissionModel.save(submission);
 
@@ -362,24 +431,12 @@ export class AlgorithmService {
     };
     let status = 'accepted';
 
-    if (this.judge0ClientService.isConfigured()) {
-      judgeResult = await this.judge0ClientService.runTestCases(
-        code,
-        language,
-        cases
-      );
-      if (!judgeResult.allPassed) {
-        const failedResult = judgeResult.results.find(r => !r.passed);
-        if (failedResult?.error) {
-          status = failedResult.error.includes('compilation')
-            ? 'compile_error'
-            : 'runtime_error';
-        } else {
-          status = 'wrong_answer';
-        }
-      }
+    const judged = await this.judgeOnServer(language, code, cases, userId);
+    if (judged) {
+      judgeResult = judged.judgeResult;
+      status = judged.status;
     } else {
-      // 判题服务没接上：JS/TS 先把全部用例发给浏览器跑，回传输出后由这里对照期望输出判
+      // 服务端判不了：JS/TS 先把全部用例发给浏览器跑，回传输出后由这里对照期望输出判
       if (!supportsClientJudge(language)) {
         throw R.error(CLIENT_JUDGE_UNSUPPORTED_MESSAGE);
       }
@@ -405,8 +462,11 @@ export class AlgorithmService {
     submission.runtime = judgeResult.totalRuntime;
     submission.memory = judgeResult.maxMemory;
     submission.errorMessage =
-      judgeResult.results.find(r => r.error)?.error || null;
-    submission.testResults = JSON.stringify(judgeResult.results);
+      String(judgeResult.results.find(r => r.error)?.error || '').slice(
+        0,
+        8000
+      ) || null;
+    submission.testResults = testResultsForStorage(judgeResult.results);
 
     await this.submissionModel.save(submission);
 

@@ -120,6 +120,9 @@ resources:
         PROJECT_TRIAL_TICKET_SECRET: ${env('PROJECT_TRIAL_TICKET_SECRET', '')}
         # 全站每天用在现场运行上的 token 上限，到顶当天不再放行（默认值在 service/project/trial.ts）
         PROJECT_TRIAL_TOKEN_DAILY: ${env('PROJECT_TRIAL_TOKEN_DAILY', '')}
+        # 算法题 C / C++ / Java / Python 判题：独立函数 algo-judge 的地址与令牌（deploy.yml 先部署它并冒烟再注入）。缺任一则这几种语言提示暂不可用。
+        ALGO_JUDGE_URL: ${env('ALGO_JUDGE_URL', '')}
+        ALGO_JUDGE_TOKEN: ${env('ALGO_JUDGE_TOKEN', '')}
       triggers:
         - triggerName: httpTrigger
           triggerType: http
@@ -160,6 +163,44 @@ resources:
         port: 9000
       environmentVariables:
         CODE_RUNNER_TOKEN: ${env('CODE_RUNNER_TOKEN', '')}
+      triggers:
+        - triggerName: httpTrigger
+          triggerType: http
+          triggerConfig:
+            authType: anonymous
+            methods:
+              - GET
+              - POST
+
+  # ══ 算法题判题函数（C / C++ / Java / Python）═══════════════════════════
+  # 线上没有 Judge0，原先只有浏览器里能跑的 JS/TS 可以运行和提交。用户代码绝不进主函数：
+  # 独立函数、关公网出站、不挂 VPC、不绑角色、除调用令牌外不带任何环境变量；单实例单并发，
+  # deploy-algo-judge.sh 再把函数的预留并发设为 10（既封顶实例数，也不占用主函数的并发额度）。
+  # 编译和运行切到 nobody 用户并限 CPU / 内存 / 进程数 / 输出，说明见 runner/algo-judge/server.py。
+  # gcc 8 / JDK 21 / Python 3.12 由 build-toolchains.sh 打进 toolchains/（不进 git）。
+  algoJudge:
+    component: fc3
+    props:
+      region: cn-hangzhou
+      functionName: algo-judge
+      description: "algo-judge 算法题判题（C/C++/Java/Python，无公网、无密钥） rev ${env('ALGO_JUDGE_REV', 'dev')}"
+      runtime: custom.debian10
+      handler: index.handler
+      code: ./runner/algo-judge
+      cpu: 1
+      memorySize: 2048
+      diskSize: 512
+      timeout: 60
+      instanceConcurrency: 1
+      internetAccess: false
+      customRuntimeConfig:
+        command:
+          - toolchains/python/bin/python3
+          - -B
+          - server.py
+        port: 9000
+      environmentVariables:
+        JUDGE_TOKEN: ${env('ALGO_JUDGE_TOKEN', '')}
       triggers:
         - triggerName: httpTrigger
           triggerType: http
