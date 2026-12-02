@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
+from .extensions.api import ExtensionHost, Setup, load_extension
 from .extensions.hooks import Hooks
 from .extensions.skills import discover, skill_tool, skills_index
 from .kernel.context import ContextManager
@@ -33,15 +34,22 @@ def build_coding_agent(model: ModelClient, cwd: str | Path, *, rules: list[Rule]
                        home: Path | None = None, subagents: bool = True,
                        executor: Executor | None = None, system_prompt: str | None = None,
                        extra_system: str = "", enabled_tools: list[str] | None = None,
-                       result_hook: ResultHook | None = None, hooks: bool = False) -> Agent:
+                       result_hook: ResultHook | None = None, hooks: bool = False,
+                       extensions: "list[str | Path | Setup] | None" = None) -> Agent:
     """后四个参数是给评测与自进化平台留的口子：换系统提示词、追加一段内容（经验手册）、
     限定工具集、加工工具结果。不传时行为和原来完全一样。
     hooks=True 时读取项目的 .agent/hooks.json。默认不读：钩子会在本机执行命令，
-    只有用户自己在终端里启动时才打开，评测和线上试用不打开。"""
+    只有用户自己在终端里启动时才打开，评测和线上试用不打开。
+    extensions 是要加载的扩展（setup 函数或 .py 文件路径），见 extensions/api.py：
+    它们可以加工具、加权限规则、改系统提示词、拦工具、在收工前检查，内核不用改。"""
     ws = Workspace(cwd)
     registry = ToolRegistry(timeout=command_timeout + 30)
+    host = ExtensionHost([load_extension(e, ws.root) for e in extensions or []],
+                         file_hooks=Hooks.load(ws.root) if hooks else None)
 
     def register(t: Tool) -> None:
+        if t.name in host.disabled:
+            return
         if enabled_tools is not None and t.name not in enabled_tools and t.name != "read_file":
             return
         if result_hook is not None:
@@ -56,10 +64,13 @@ def build_coding_agent(model: ModelClient, cwd: str | Path, *, rules: list[Rule]
     for t in file_tools(ws):
         register(t)
     register(shell_tool(ws, default_timeout=command_timeout, executor=executor))
-    gate = PermissionGate(ws, rules=rules, asker=asker, headless=headless)
+    for t in host.tools:
+        register(t)
+    # 扩展的规则和项目规则同等对待：拒绝优先，所以扩展可以收紧权限，也可以给自己的工具放行
+    gate = PermissionGate(ws, rules=[*(rules or []), *host.rules], asker=asker, headless=headless)
 
     # 系统提示词之后依次是项目说明和记忆标题：都是稳定内容，放在前面能命中缓存
-    system = (system_prompt or CODING_SYSTEM_PROMPT).replace("{cwd}", str(ws.root))
+    system = host.system(system_prompt or CODING_SYSTEM_PROMPT).replace("{cwd}", str(ws.root))
     if extra_system:
         system += f"\n{extra_system}\n"
     instructions = load_instructions(ws.root, home)
@@ -90,5 +101,8 @@ def build_coding_agent(model: ModelClient, cwd: str | Path, *, rules: list[Rule]
         scheduler = SubagentScheduler(make_sub, registry)
         registry.register(scheduler.as_tool(depth=0))
 
-    return Agent(model, registry, gate, system, session=Session(session_file), on_event=on_event,
-                 max_turns=max_turns, context=context(), hooks=Hooks.load(ws.root) if hooks else None)
+    agent = Agent(model, registry, gate, system, session=Session(session_file), on_event=on_event,
+                  max_turns=max_turns, context=context(),
+                  hooks=host if host.apis or host.file_hooks else None)
+    agent.extensions = host  # 终端外壳从这里拿扩展登记的斜杠命令
+    return agent

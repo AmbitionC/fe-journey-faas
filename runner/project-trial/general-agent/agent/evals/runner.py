@@ -88,7 +88,9 @@ def grade(task: Task, workdir: Path, before: dict[str, str]) -> tuple[bool, str]
     return True, "通过"
 
 
-async def run_task(task: Task, model: ModelClient, sessions_dir: Path, run_index: int = 0) -> Result:
+async def run_task(task: Task, model: ModelClient, sessions_dir: Path, run_index: int = 0,
+                   build: dict | None = None) -> Result:
+    """build 是额外传给装配函数的参数（窗口大小、工具集、扩展……），实验台用它换出不同的 Agent。"""
     tmp = Path(tempfile.mkdtemp(prefix=f"eval-{task.id}-"))
     workdir = tmp / "repo"
     shutil.copytree(task.repo, workdir, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".git"))
@@ -101,7 +103,7 @@ async def run_task(task: Task, model: ModelClient, sessions_dir: Path, run_index
         # 无界面模式：需要询问的一律视为拒绝，放行规则必须显式写在任务里
         rules = [Rule("run_command", p, "allow") for p in task.allow] + [Rule(t, "*", "allow") for t in WRITE_TOOLS]
         agent = build_coding_agent(model, workdir, rules=rules, headless=True, session_file=session_file,
-                                   max_turns=task.max_turns, home=tmp)
+                                   **{"max_turns": task.max_turns, "home": tmp, **(build or {})})
         started = time.monotonic()
         try:
             outcome = await asyncio.wait_for(agent.run(task.prompt), timeout=task.timeout)
@@ -140,12 +142,12 @@ def summarize(results: list[Result]) -> dict:
 
 
 async def run_suite(tasks: list[Task], model: ModelClient, sessions_dir: Path, repeat: int = 1,
-                    parallel: int = 2) -> list[Result]:
+                    parallel: int = 2, build: dict | None = None) -> list[Result]:
     sem = asyncio.Semaphore(parallel)
 
     async def one(task: Task, i: int) -> Result:
         async with sem:
-            return await run_task(task, model, sessions_dir, i)
+            return await run_task(task, model, sessions_dir, i, build)
 
     return list(await asyncio.gather(*(one(t, i) for t in tasks for i in range(repeat))))
 

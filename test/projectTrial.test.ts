@@ -61,12 +61,8 @@ describe('项目实战在线试用票据', () => {
     await assert.rejects(controller({ member: true }).c.trialTicket({ projectId: 'eval-evolve', scenario: 'shop' }), /场景/);
   });
 
-  it('电商营销增长助手只有一个场景', async () => {
-    const r = await controller({ member: true }).c.trialTicket({ projectId: 'ecom-growth' });
-    const payload = JSON.parse(Buffer.from(r.data.ticket.split('.')[0], 'base64url').toString());
-    assert.strictEqual(payload.scenario, 'campaign');
-    assert.strictEqual(payload.project, 'ecom-growth');
-    await assert.rejects(controller({ member: true }).c.trialTicket({ projectId: 'ecom-growth', scenario: 'shop' }), /场景/);
+  it('已下架的项目领不到票据', async () => {
+    await assert.rejects(controller({ member: true }).c.trialTicket({ projectId: 'ecom-growth' }));
   });
 
   it('通用 Agent 默认是电商后端的示例仓库，最早的购物车场景仍可指定', async () => {
@@ -97,9 +93,9 @@ describe('项目实战在线试用票据', () => {
     await assert.rejects(c.trialTicket({ projectId: 'general-agent' }), (e: any) => e.status === 403 && /会员功能/.test(e.message));
     assert.deepStrictEqual((await c.trialQuota('general-agent')).data, { limit: 0, remaining: 0, member: false });
     assert.strictEqual(counts.size, 0);
-    // 会员按项目分开计：通用 Agent 10 次、电商 3 次、评测 2 次，互不占用
+    // 会员按项目分开计：通用 Agent 10 次、评测 2 次，互不占用
     const m = controller({ member: true }).c;
-    for (const [projectId, limit] of [['general-agent', 10], ['ecom-growth', 3], ['eval-evolve', 2]] as const) {
+    for (const [projectId, limit] of [['general-agent', 10], ['eval-evolve', 2]] as const) {
       for (let i = 0; i < limit; i++) await m.trialTicket({ projectId });
       await assert.rejects(m.trialTicket({ projectId }), /已用完/);
       assert.deepStrictEqual((await m.trialQuota(projectId)).data, { limit, remaining: 0, member: true });

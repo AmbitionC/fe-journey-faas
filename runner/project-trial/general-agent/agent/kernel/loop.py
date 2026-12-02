@@ -50,7 +50,7 @@ class Agent:
         self.repeat_limit = repeat_limit
         self.context = context
         self.depth = depth  # 0 是主任务，子任务是 1
-        self.hooks = hooks  # 项目自己配的钩子（extensions/hooks.py），没有配就是 None
+        self.hooks = hooks  # 扩展和项目钩子合成的一个对象（extensions/api.py），都没有就是 None
         # 模型客户端支持的话，把工具参数的生成进度也转成事件（界面可以边写边显示）
         self._tool_progress = "on_tool" in inspect.signature(model.chat).parameters
         self.messages: list[Message] = []
@@ -84,6 +84,11 @@ class Agent:
             if wrapping_up:
                 return self._finish(reply.content, "max_turns", turns, usage)
             if not reply.tool_calls:
+                # 收工前检查：扩展觉得交付物不合格，就把要补的事当作一条用户消息交回去，循环继续
+                todo = await self.hooks.stop(reply.content) if hasattr(self.hooks, "stop") else None
+                if todo:
+                    self._append(Message("user", todo))
+                    continue
                 return self._finish(reply.content, "finished", turns, usage)
             try:
                 results = await self._execute_batch(reply.tool_calls)
