@@ -20,7 +20,8 @@ sync_project() {
   git -C "$SRC" archive --format=zip --prefix="$project/" -o "$PWD/project-source/$project.zip" "HEAD:$project"
   unzip -l "project-source/$project.zip" "$project/README.md" >/dev/null || { echo "$project 的源码包里没有 README"; exit 1; }
 }
-sync_project general-agent agent trial fixtures
+# examples：用扩展接口定制的 Agent，故障排查那个也是一个试用场景
+sync_project general-agent agent trial fixtures examples
 # 通用 Agent 的 Java 版和 Python 版放在同一个源码包里：同一个项目，两种语言
 rm -f project-source/general-agent.zip
 git -C "$SRC" archive --format=zip -o "$PWD/project-source/general-agent.zip" HEAD general-agent general-agent-java
