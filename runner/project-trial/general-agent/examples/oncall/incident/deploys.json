@@ -1,0 +1,30 @@
+[
+ {
+  "id": "D-101",
+  "time": "前一天 14:20",
+  "service": "payment",
+  "summary": "支付回调增加幂等键",
+  "files": [
+   "payment/callback.py"
+  ]
+ },
+ {
+  "id": "D-102",
+  "time": "前一天 16:05",
+  "service": "gateway",
+  "summary": "调整限流阈值",
+  "files": [
+   "gateway/ratelimit.yaml"
+  ]
+ },
+ {
+  "id": "D-103",
+  "time": "21:40",
+  "service": "order",
+  "summary": "优惠金额分摊改用统一的取整函数",
+  "files": [
+   "store/coupons.py",
+   "store/money.py"
+  ]
+ }
+]

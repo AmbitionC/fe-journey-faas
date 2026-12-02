@@ -57,13 +57,19 @@ STORE_TASKS = {
     "store-ledger": "做一个记账小应用，放在 app/ledger.html：能记一笔收入或支出（金额、分类、备注），列表按时间倒序，顶部显示本月收入、支出和结余，再用一个环形图显示各分类的支出占比。先放几条示例数据。界面做得精致一些。",
     "store-kanban": "做一个任务看板小应用，放在 app/kanban.html：待办、进行中、已完成三列，能新增卡片、在三列之间拖动、删除，每列顶部显示数量。先放几条示例卡片。界面做得精致一些。",
 }
+ONCALL_RUNS = ("oncall", "oncall-b")
+# 通用 Agent 内核跑的场景：文字是一小段一小段推的
+AGENT_RUNS = {*STORE_TASKS, *ONCALL_RUNS}
 # 场景名 → （怎么跑, 跑成什么样算正常）
 # evolve-mismatch 故意用错级别：正常结局是不改或被拦下，合入了反而不对
 RUNNERS = {**{name: (lambda emit, sc=sc: evo.run_evolution(sc, emit),
                      ("no_change", "rejected") if name == "evolve-mismatch" else "admitted")
               for name, sc in evo.SCENARIOS.items()},
            **{name: (lambda emit, task=task: brain.run_trial(brain.SCENARIOS["store"], task, emit), "finished")
-              for name, task in STORE_TASKS.items()}}
+              for name, task in STORE_TASKS.items()},
+           # 用扩展接口定制的故障排查员：任务固定，多跑几遍挑一遍做回放
+           **{name: (lambda emit: brain.run_trial(brain.SCENARIOS["oncall"], brain.SCENARIOS["oncall"]["default_task"], emit),
+                     "finished") for name in ONCALL_RUNS}}
 
 
 async def main() -> int:
@@ -79,7 +85,7 @@ async def main() -> int:
             at = f"[{time.monotonic() - started:6.1f}s]"
             if ev["type"] == "text":
                 # 通用 Agent 的文字是一小段一小段推的，攒到工具调用或结束再打印
-                if name in STORE_TASKS:
+                if name in AGENT_RUNS:
                     pending.append(ev["text"])
                 else:
                     print(at, ev["text"].strip(), flush=True)
@@ -93,7 +99,7 @@ async def main() -> int:
                       or args.get("pattern") or "", flush=True)
             elif ev["type"] == "tool_end":
                 body = ev["result"].strip().replace("\n", "\n            ")
-                print(at, "←", ev["id"], "（被拒绝）" if ev.get("denied") else "", body[:1500 if name in STORE_TASKS else 4000],
+                print(at, "←", ev["id"], "（被拒绝）" if ev.get("denied") else "", body[:1500 if name in AGENT_RUNS else 4000],
                       flush=True)
 
         pending: list = []
@@ -102,9 +108,9 @@ async def main() -> int:
         if pending:
             print("".join(pending).strip(), flush=True)
         # 整段事件流压缩后打成一行，可以直接做成网站上的录制回放；开头那条和试用函数发给页面的一致
-        scenario = brain.SCENARIOS.get(name, {})
+        scenario = brain.SCENARIOS.get("oncall" if name in ONCALL_RUNS else name, {})
         recorded.insert(0, [0, {"type": "start", "task": STORE_TASKS.get(name) or scenario.get("default_task", ""),
-                                "max_turns": brain.MAX_TURNS if name in STORE_TASKS else scenario.get("max_turns", brain.MAX_TURNS)}])
+                                "max_turns": brain.MAX_TURNS if name in AGENT_RUNS else scenario.get("max_turns", brain.MAX_TURNS)}])
         recorded.append([int((time.monotonic() - started) * 1000), {"type": "done", **summary}])
         blob = base64.b64encode(gzip.compress(json.dumps(recorded, ensure_ascii=False).encode())).decode()
         print(f"RECORDING {name} {blob}", flush=True)

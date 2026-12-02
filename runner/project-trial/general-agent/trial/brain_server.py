@@ -66,6 +66,16 @@ SCENARIOS = {
         "repo": ROOT / "fixtures" / "shop",
         "default_task": "tests/test_cart.py 里有用例挂了，帮我找到原因并修好。不要修改测试。",
     },
+    # 用扩展接口定制出来的故障排查员：同一个内核，挂上 examples/oncall 的扩展，只读不改。
+    # 扩展里的工具只查随包带的故障数据，不执行任何由模型决定的代码，所以可以放在这个服务里跑
+    "oncall": {
+        "title": "排查一次线上超卖故障",
+        "repo": ROOT / "fixtures" / "store",
+        "extensions": [ROOT / "examples" / "oncall" / "extension.py"],
+        "default_task": (ROOT / "examples" / "oncall" / "incident" / "alert.md").read_text(encoding="utf-8").strip(),
+        "fixed_task": True,
+        "suffix": "\n\n（这是网页上的试用，轮次有限：查到能下结论就提交结论，然后用几句话说明根因和依据。）",
+    },
 }
 # 命令都在隔离沙箱里执行，放行面可以宽一些；没列出的（比如 curl、pip）仍会被权限闸门拦下
 ALLOW = ["python*", "pytest*", "ls*", "cat *", "head*", "tail*", "grep*", "find*", "wc*", "echo*", "rm *",
@@ -75,6 +85,20 @@ TASK_SUFFIX = ("\n\n（这是网页上的试用，轮次有限：做完就停下
                "如果任务是做一个网页，就写成单个 HTML 文件，样式和脚本都内联、不引用外部资源，一次写完整；"
                "页面会直接显示在用户旁边的预览里，不需要你验证，也不要顺手改仓库里别的文件。"
                "收尾时用两三句话说做了什么、怎么用，不用交代没做哪些验证。）")
+
+
+def extension_reports(agent) -> list[dict]:
+    """扩展交回来的结论（比如故障排查的诊断）做成一份报告，和文件改动一起给页面显示。"""
+    out = []
+    for api in agent.extensions.apis:
+        d = getattr(api, "diagnosis", None)
+        if d:
+            lines = ["# 排查结论", "", f"**根因**：{d['root_cause']}", "", f"**把握**：{d['confidence']}", "",
+                     "**证据**", "", *[f"- {e}" for e in d["evidence"]], "", f"**修复建议**：{d['fix']}", ""]
+            out.append({"path": "排查结论.md", "before": "", "after": "\n".join(lines)})
+    return out
+
+
 # 只有写文件、改文件的参数值得边生成边推给页面；每攒够这么多字符推一次
 STREAMED_TOOLS = ("write_file", "edit_file")
 DELTA_FLUSH_CHARS = 240
@@ -339,12 +363,13 @@ async def run_trial(scenario: dict, task: str, emit, workspace=None, history=Non
             rules=[Rule("run_command", p, "allow") for p in ALLOW]
             + [Rule(t, "*", "allow") for t in ("write_file", "edit_file")],
             executor=RemoteExecutor(SANDBOX_URL, SANDBOX_TOKEN), command_timeout=45,
-            max_turns=MAX_TURNS, on_event=forward)
+            max_turns=scenario.get("max_turns", MAX_TURNS), on_event=forward,
+            extensions=scenario.get("extensions"))
         # 之前几句对话接在系统提示词后面。上一轮的工具调用细节不带，文件的现状已经在工作区里了
         for role, text in clean_history(history):
             agent.messages.append(Message(role, text))
         try:
-            outcome = await asyncio.wait_for(agent.run(task + TASK_SUFFIX), timeout=MAX_SECONDS)
+            outcome = await asyncio.wait_for(agent.run(task + scenario.get("suffix", TASK_SUFFIX)), timeout=MAX_SECONDS)
             summary = {"stopped": outcome.stopped, "turns": outcome.turns,
                        "input_tokens": outcome.usage.input, "output_tokens": outcome.usage.output}
         except asyncio.TimeoutError:
@@ -353,6 +378,7 @@ async def run_trial(scenario: dict, task: str, emit, workspace=None, history=Non
         # 这一轮改了什么（给页面显示改动），以及相对初始仓库的全部改动（下一轮带回来）
         summary["changed_files"] = [{"path": k, "before": before.get(k, ""), "after": after.get(k, "")}
                                     for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)][:20]
+        summary["changed_files"] = extension_reports(agent) + summary["changed_files"]
         summary["workspace"] = {"files": {k: v for k, v in after.items() if pristine.get(k) != v},
                                 "deleted": [k for k in pristine if k not in after]}
         return summary

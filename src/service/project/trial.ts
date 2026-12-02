@@ -23,8 +23,9 @@ export interface TrialProject {
 
 /** 已接入在线试用的项目。新增项目时在这里登记。 */
 export const TRIAL_PROJECTS: Record<string, TrialProject> = {
-  // store：小型电商后端的示例仓库（网站工作台的默认场景）；shop：最早的单文件购物车，部署冒烟还在用
-  'general-agent': { scenarios: ['store', 'shop'], memberDaily: 10, tokenEstimate: { store: 200_000, shop: 30_000 } },
+  // store：小型电商后端的示例仓库（网站工作台的默认场景）；shop：最早的单文件购物车，部署冒烟还在用；
+  // oncall：用扩展接口定制的故障排查员，任务固定、只读
+  'general-agent': { scenarios: ['store', 'shop', 'oncall'], memberDaily: 10, tokenEstimate: { store: 200_000, shop: 30_000, oncall: 200_000 } },
   // 现场跑一轮进化（第一级提示词 / 第三级配置），场景定义在 runner/project-trial/eval-evolve/trial/plugin.py
   'eval-evolve': { scenarios: ['evolve-prompt', 'evolve-config', 'evolve-mismatch'], memberDaily: 2, tokenEstimate: { 'evolve-prompt': 800_000, 'evolve-config': 450_000, 'evolve-mismatch': 150_000 } },
 };
