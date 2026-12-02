@@ -115,7 +115,7 @@ function fakeService(tables: Record<string, any[]>, existing: string[] = []) {
       return [];
     }
     if (sql.startsWith('UPDATE user_badge SET seen_at')) {
-      for (const id of params.slice(1))
+      for (const id of params.slice(2))
         if (owned.get(id)) owned.get(id).seen_at = new Date();
       return [];
     }
@@ -220,8 +220,24 @@ describe('徽章发放', () => {
     assert.ok(m.accountDays >= 365);
   });
 
+  it('换新插画时，之前领过、看过的徽章重放一次颁奖，再看过就不再重放', async () => {
+    const { svc } = fakeService(tables, ['origin-signup']);
+    svc.artReplayAt = null;
+    await svc.check('13900000000');
+    const all = (await svc.owned('13900000000')).map(r => r.badgeId);
+    await svc.markSeen('13900000000', all);
+    assert.strictEqual((await svc.check('13900000000')).unseen.length, 0);
+    svc.artReplayAt = new Date(Date.now() + 60_000);
+    const r = await svc.check('13900000000');
+    assert.strictEqual(r.unseen.length, all.length);
+    // 模拟换画之后再看：seen_at 晚于重放时刻
+    svc.artReplayAt = new Date(Date.now() - 60_000);
+    assert.strictEqual((await svc.check('13900000000')).unseen.length, 0);
+  });
+
   it('判定只发新达标的，未读的返回给前端；看过后不再返回；佩戴只能戴已获得的', async () => {
     const { svc, writes } = fakeService(tables, ['origin-signup']);
+    svc.artReplayAt = null; // 重放另有用例，这里只看正常发放
     const r1 = await svc.check('13900000000');
     assert.ok(!writes.includes('origin-signup'));
     for (const id of [
