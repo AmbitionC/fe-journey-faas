@@ -1,7 +1,7 @@
 """终端入口。
 
     python -m agent.cli                 交互模式
-    python -m agent.cli -p "修好测试"    无界面模式，执行一条任务后退出
+    python -m agent.cli -p "修好测试"    无头模式，执行一条任务后退出
     python -m agent.cli --dream         整理长期记忆后退出
 
 交互模式里以 / 开头的是命令：/help 列出全部，/plan <任务> 先出计划再动手，/dream 整理记忆，
@@ -37,13 +37,13 @@ BUILTIN = {"help": "列出所有命令", "plan": "先出计划，你同意后再
 
 
 async def plan_then_run(agent, task: str, confirm) -> None:
-    """计划模式：闸门先切到只读，模型交出计划；用户同意后放开闸门再执行。
+    """计划模式：权限校验先切到只读，模型交出计划；用户同意后放开权限校验再执行。
     confirm(计划文本) 返回 None 表示放弃，返回字符串表示同意（可以带一句补充要求）。"""
     agent.gate.plan_mode = True
     try:
         outcome = await agent.run(PLAN_PROMPT.format(task=task))
     finally:
-        agent.gate.plan_mode = False      # 无论计划阶段怎么结束，都不能把闸门留在只读状态
+        agent.gate.plan_mode = False      # 无论计划阶段怎么结束，都不能把权限校验留在只读状态
     note = await confirm(outcome.text)
     if note is not None:
         await agent.run(EXECUTE_PROMPT.format(note=f"补充要求：{note}" if note else "").strip())
@@ -165,7 +165,7 @@ async def interact(agent, args, headless, cwd, session_file) -> int:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="从零手写的通用 Agent：编程模式")
-    p.add_argument("-p", "--prompt", help="无界面模式：执行这条任务后退出")
+    p.add_argument("-p", "--prompt", help="无头模式：执行这条任务后退出")
     p.add_argument("-C", "--cwd", default=".", help="项目目录")
     p.add_argument("--allow", action="append", default=[], metavar="PATTERN",
                    help="放行匹配的命令，如 --allow 'pytest *'，可重复")

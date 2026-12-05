@@ -20,7 +20,7 @@
 内核只认六个扩展点，定制都从这里接进去，内核代码一行不用改：
 
 - api.system(text)：往系统提示词里加一段；replace=True 时整段换掉默认的角色说明
-- api.tool(...)：注册一个工具，写法和内置工具一样（函数签名加文档字符串）；照样要过权限闸门
+- api.tool(...)：注册一个工具，写法和内置工具一样（函数签名加文档字符串）；照样要过权限校验
 - api.rule(tool, pattern, decision)：加一条权限规则，和项目规则同等对待，拒绝优先
 - api.disable(*names)：拿掉用不着的内置工具
 - api.on("before_tool" | "after_tool" | "stop")：工具执行前拦截、执行后改写结果、收工前检查

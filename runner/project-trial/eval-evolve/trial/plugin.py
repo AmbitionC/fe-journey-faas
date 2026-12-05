@@ -5,7 +5,7 @@
 这个进程自己不执行任何由模型决定的代码。
 
 试用从一个有毛病的起点版本开始（见 evo/seeds.py），所以基线会失败，能看到完整的一轮：
-基线评测 → 分析失败 → 提出修改 → 候选评测 → 准入闸门。
+基线评测 → 分析失败 → 提出修改 → 候选评测 → 准入检查。
 试用只开放第一级（提示词）和第三级（配置）：这两级的候选只是文本和有边界的配置值，不涉及加载新代码。
 第三个场景用提示词有毛病的起点去跑配置进化，演示“不该改的时候不改、没用的修改不合入”。
 
@@ -42,27 +42,27 @@ MAX_SECONDS = int(os.environ.get("TRIAL_EVO_MAX_SECONDS", "240"))
 RUN_TIMEOUT = 80          # 单次任务运行的时间上限
 TRIAL_MAX_TURNS = 16      # 试用里每次任务运行的轮次上限，控制时长和用量
 GEN_MAX_SECONDS = int(os.environ.get("TRIAL_EVO_GEN_MAX_SECONDS", "1500"))   # 连续多代的总时长上限
-LEVEL_NAMES = {"prompt": "系统提示词", "playbook": "经验手册", "config": "外壳配置", "code": "外壳代码"}
+LEVEL_NAMES = {"prompt": "系统提示词", "playbook": "经验手册", "config": "Harness 配置", "code": "Harness 代码"}
 
 SCENARIOS = {
     "evolve-prompt": {
         "title": "第一级：让它自己改提示词",
         "default_task": "起点版本的提示词里有一条不合适的规定，跑一轮提示词进化。",
         "seed": "stale-rule", "level": "prompt",
-        "intro": "起点版本的提示词里混进了一条从别的流程抄来的规定。先看它在进化集上表现如何。",
+        "intro": "起点版本的提示词里混进了一条从别的流程抄来的规定。先看它在训练集上表现如何。",
     },
     "evolve-config": {
         "title": "第三级：让它自己调配置",
         "default_task": "起点版本的配置有问题，跑一轮配置进化。",
         "seed": "no-write", "level": "config",
-        "intro": "起点版本的外壳配置有问题。先看它在进化集上表现如何。",
+        "intro": "起点版本的 Harness 配置有问题。先看它在训练集上表现如何。",
     },
     "evolve-mismatch": {
         "title": "第三级：毛病不在配置上，看它会不会硬改",
         "default_task": "起点版本的毛病在提示词里，却让它跑一轮配置进化。",
         "seed": "stale-rule", "level": "config",
         "intro": "这次故意用错了级别：起点版本的毛病在提示词里，却只允许它改配置。"
-                 "一条进化链路除了会改，还得知道什么时候不该改。先看它在进化集上表现如何。",
+                 "一条进化链路除了会改，还得知道什么时候不该改。先看它在训练集上表现如何。",
     },
 }
 
@@ -79,7 +79,7 @@ class Narrator:
     def __init__(self, emit):
         self.emit, self.n, self.open = emit, 0, {}
         self.runs, self.input_tokens, self.output_tokens = 0, 0, 0
-        self.found: dict[int, str] = {}      # 第几代 → 这一代发现了什么（提案器自己的话）
+        self.found: dict[int, str] = {}      # 第几代 → 这一代发现了什么（优化器自己的话）
         self.gen = 0
 
     def say(self, text: str) -> None:
@@ -130,25 +130,25 @@ class Narrator:
                          if d["changed"] else "判断这类弱点不是改配置能解决的，这一轮不修改。")
             else:
                 self.found[self.gen] = d["rationale"]
-                self.say(f"对外壳代码的判断：{d['rationale'] or '（没有给出）'}\n"
+                self.say(f"对 Harness 代码的判断：{d['rationale'] or '（没有给出）'}\n"
                          + ("据此改写了工具结果的加工钩子，先过静态检查和试跑。" if d["changed"] else "这一轮不修改代码。"))
         elif kind == "gate":
-            self.say(f"准入闸门：{'合入' if d['admitted'] else '拒绝'}。{d['reason']}")
+            self.say(f"准入检查：{'合入' if d['admitted'] else '拒绝'}。{d['reason']}")
         elif kind == "note":
             self.say(d["text"])
         elif kind == "generations_start":
-            self.say(f"起点版本在验收集上的通过率：{d['score']:.0%}。接下来最多跑 {d['generations']} 代。")
+            self.say(f"起点版本在验证集上的通过率：{d['score']:.0%}。接下来最多跑 {d['generations']} 代。")
         elif kind == "generation_start":
             self.gen = d["no"]
             self.say(f"━━ 第 {d['no']} 代 ━━　这一代改{LEVEL_NAMES[d['level']]}"
                      + (f"，最多改 {d['budget']} 行" if d["budget"] is not None else ""))
         elif kind == "generation_end":
             what = {"admitted": "合入", "rejected": "被拦下", "no_change": "没有提出修改"}[d["outcome"]]
-            self.say(f"第 {d['no']} 代结束：{what}。当前版本在验收集上的通过率 {d['score']:.0%}")
+            self.say(f"第 {d['no']} 代结束：{what}。当前版本在验证集上的通过率 {d['score']:.0%}")
 
 
 class NarratedModel:
-    """提案器和失败分析每问一次模型，页面上就多一步，展开能看到模型的原话。"""
+    """优化器和失败分析每问一次模型，页面上就多一步，展开能看到模型的原话。"""
 
     def __init__(self, inner: ChatTextModel, narrator: Narrator):
         self.inner, self.narrator = inner, narrator
@@ -184,12 +184,12 @@ def changes(before: AgentVersion, after: AgentVersion) -> list[dict]:
         out.append({"path": "系统提示词", "before": before.system_prompt, "after": after.system_prompt})
     if before.config != after.config:
         dump = lambda v: json.dumps(effective_config(v.config_dict), ensure_ascii=False, indent=2)  # noqa: E731
-        out.append({"path": "外壳配置", "before": dump(before), "after": dump(after)})
+        out.append({"path": "Harness 配置", "before": dump(before), "after": dump(after)})
     if before.playbook != after.playbook:
         out.append({"path": "经验手册", "before": playbook_level.render(list(before.playbook)),
                     "after": playbook_level.render(list(after.playbook))})
     if before.code != after.code:
-        out.append({"path": "外壳代码", "before": before.code, "after": after.code})
+        out.append({"path": "Harness 代码", "before": before.code, "after": after.code})
     return out
 
 

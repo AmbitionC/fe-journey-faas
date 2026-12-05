@@ -100,7 +100,7 @@ pre{margin:8px 0 4px;padding:10px 12px;background:var(--bg);border:1px solid var
         <textarea id="input" rows="1" placeholder="描述一个任务，比如：跑一下测试，把挂掉的用例修好"></textarea>
         <button class="btn primary" id="send">发送</button>
       </div>
-      <small>命令在你的电脑上执行。默认只放行跑测试和只读命令，其余会被权限闸门拦下；Agent 只改工作副本，不动原目录。</small>
+      <small>命令在你的电脑上执行。默认只放行跑测试和只读命令，其余会被权限校验拦下；Agent 只改工作副本，不动原目录。</small>
     </div>
   </main>
   <section class="col">
@@ -206,7 +206,7 @@ async function run(task) {
       steps[ev.id].dataset.keep = detail ? '1' : '';
     } else if (ev.type === 'tool_end') {
       let el = steps[ev.id];
-      if (!el) { // 被权限闸门拦下的调用没有 tool_start，在这里补一行
+      if (!el) { // 被权限校验拦下的调用没有 tool_start，在这里补一行
         const a = ev.arguments || {}; text = null;
         el = steps[ev.id] = add(`<details class="step" open><summary><b>${LABEL[ev.name] || esc(ev.name)}</b><code>${esc(a.path || a.command || a.pattern || '')}</code><span class="out"></span></summary></details>`);
       }

@@ -28,7 +28,7 @@ def load_tasks(root: Path) -> list[Task]:
 
 
 def check_splits(tasks: list[Task]) -> None:
-    """同一个相似组不能跨集合：否则进化时见过的题换个皮出现在验收集里，验收就失去了意义。"""
+    """同一个相似组不能跨集合：否则训练时见过的题换个皮出现在验证集里，验证就失去了意义。"""
     ids = [t.id for t in tasks]
     if len(ids) != len(set(ids)):
         raise ValueError("任务编号重复")
@@ -48,7 +48,7 @@ def assign_splits(tasks: list[Task], seed: int, stable_ids: set[str]) -> dict[st
     """给一批还没分配的任务划分三套。
 
     回归集只从“当前版本每次都能通过”的任务组里抽，约占四分之一；
-    其余按来源和难度分层，再按 2:1 分给进化集和验收集。相似任务整组进同一套。
+    其余按来源和难度分层，再按 2:1 分给训练集和验证集。相似任务整组进同一套。
     """
     groups: dict[str, list[Task]] = defaultdict(list)
     for t in tasks:

@@ -1,7 +1,7 @@
 """第三级进化：改配置与工具集（Self-Harness 的思路）。
 
 先做失败分析，把失败聚成几类弱点；针对影响任务最多的那一类提一个配置修改。
-修改必须落在允许的范围内，并且先在这类弱点涉及的任务上验证有效，再过闸门。
+修改必须落在允许的范围内，并且先在这类弱点涉及的任务上验证有效，再过准入检查。
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .common import extract_json
 from .diagnose import cluster, diagnose
 from .gate import Bench, Decision, admit, precheck, reject
 
-SYSTEM = "你在调整一个编程 Agent 的外壳配置。只能改给出的配置项，并且要说明预期效果和风险。"
+SYSTEM = "你在调整一个编程 Agent 的 Harness 配置。只能改给出的配置项，并且要说明预期效果和风险。"
 TEMPLATE = """当前配置：
 {config}
 
@@ -52,10 +52,10 @@ def describe_bounds() -> str:
 async def evolve_config(bench: Bench, model, current: AgentVersion) -> tuple[AgentVersion, Decision | None]:
     evolve_set = bench.split("evolve")
     tasks = {t.id: t for t in evolve_set}
-    records = await bench.run(current, evolve_set, "基线·进化集")
+    records = await bench.run(current, evolve_set, "基线·训练集")
     failures = [r for r in records if not r.passed]
     if not failures:
-        bench.notify("note", {"text": "进化集已全部通过，没有可分析的失败"})
+        bench.notify("note", {"text": "训练集已全部通过，没有可分析的失败"})
         return current, None
     groups = cluster(await diagnose(model, tasks, failures))
     weakness, items = groups[0]

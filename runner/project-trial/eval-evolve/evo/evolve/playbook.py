@@ -114,7 +114,7 @@ async def evolve_playbook(bench: Bench, model, current: AgentVersion, batch_size
                           ) -> tuple[AgentVersion, Decision | None]:
     evolve_set = bench.split("evolve")
     tasks: dict[str, Task] = {t.id: t for t in evolve_set}
-    records: list[RunRecord] = await bench.run(current, evolve_set, "基线·进化集")
+    records: list[RunRecord] = await bench.run(current, evolve_set, "基线·训练集")
     shown = ([r for r in records if not r.passed] + [r for r in records if r.passed])[:batch_size]
     data = extract_json(await model.ask(SYSTEM, TEMPLATE.format(
         playbook=render(list(current.playbook)),
@@ -128,7 +128,7 @@ async def evolve_playbook(bench: Bench, model, current: AgentVersion, batch_size
     bench.notify("proposal", {"level": 2, "added": added, "updated": updated, "removed": removed,
                               "changed": bool(added or updated or removed)})
     if not (added or updated or removed):
-        # 只有记功过没有内容变化：手册对 Agent 来说没变，不需要过闸门
+        # 只有记功过没有内容变化：手册对 Agent 来说没变，不需要过准入检查
         return (current if tuple(after) == current.playbook else
                 current.derive("更新经验条目的功过计数", playbook=after)), None
     candidate = current.derive(f"经验手册：新增 {added} 条，修改 {updated} 条，淘汰 {removed} 条", playbook=after)

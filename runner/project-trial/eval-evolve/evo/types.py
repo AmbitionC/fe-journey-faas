@@ -26,7 +26,7 @@ class AgentVersion:
     system_prompt: str                                   # 第一级
     playbook: tuple[PlaybookItem, ...] = ()              # 第二级
     config: tuple[tuple[str, Any], ...] = ()             # 第三级，扁平的 路径→值
-    code: str = ""                                       # 第四级，外壳钩子模块的源码
+    code: str = ""                                       # 第四级，Harness 钩子模块的源码
     parent: str | None = None
     note: str = ""
 
@@ -122,5 +122,5 @@ class AgentUnderTest(Protocol):
 
 
 class TextModel(Protocol):
-    """失败分析、提案器、模型裁判用的文本接口：给一段系统提示和一段输入，返回文本。"""
+    """失败分析、优化器、模型裁判用的文本接口：给一段系统提示和一段输入，返回文本。"""
     async def ask(self, system: str, user: str) -> str: ...

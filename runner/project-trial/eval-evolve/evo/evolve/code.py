@@ -1,8 +1,8 @@
-"""第四级进化：让模型改外壳代码（Meta-Harness 的思路）。
+"""第四级进化：让模型改 Harness 代码（Meta-Harness 的思路）。
 
-这里的外壳代码是一个很小的钩子模块（transform_result），在工具结果交给模型之前加工它。
+这里的 Harness 代码是一个很小的钩子模块（transform_result），在工具结果交给模型之前加工它。
 比前三级多两道检查：静态检查（不能 import 别的、不能碰文件和网络）和试跑。
-通过之后和其他级别一样过准入闸门。
+通过之后和其他级别一样过准入检查。
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ..types import AgentVersion
 from .common import example_block, extract_block
 from .gate import Bench, Decision, admit, reject
 
-SYSTEM = "你在改进一个编程 Agent 的外壳代码。你只能修改一个 Python 钩子函数。"
+SYSTEM = "你在改进一个编程 Agent 的 Harness 代码。你只能修改一个 Python 钩子函数。"
 TEMPLATE = """Agent 每次调用工具后，结果会先经过下面这个函数再交给模型：
 
 <code>
@@ -24,7 +24,7 @@ TEMPLATE = """Agent 每次调用工具后，结果会先经过下面这个函数
 - 只允许 import re、json、textwrap。不能读写文件、不能访问网络、不能用 exec/eval/open。
 - 不能把非空结果变成空的；出错的结果要保留错误信息本身。
 
-下面是 Agent 在进化集上的几次失败：
+下面是 Agent 在训练集上的几次失败：
 
 {examples}
 
@@ -43,10 +43,10 @@ TEMPLATE = """Agent 每次调用工具后，结果会先经过下面这个函数
 async def evolve_code(bench: Bench, model, current: AgentVersion) -> tuple[AgentVersion, Decision | None]:
     evolve_set = bench.split("evolve")
     tasks = {t.id: t for t in evolve_set}
-    records = await bench.run(current, evolve_set, "基线·进化集")
+    records = await bench.run(current, evolve_set, "基线·训练集")
     failures = [r for r in records if not r.passed]
     if not failures:
-        bench.notify("note", {"text": "进化集已全部通过，没有可分析的失败"})
+        bench.notify("note", {"text": "训练集已全部通过，没有可分析的失败"})
         return current, None
     code = current.code or DEFAULT_CODE
     text = await model.ask(SYSTEM, TEMPLATE.format(
@@ -59,7 +59,7 @@ async def evolve_code(bench: Bench, model, current: AgentVersion) -> tuple[Agent
     if not changed:
         return current, None
 
-    candidate = current.derive(f"外壳代码：{rationale[:80]}", code=new_code)
+    candidate = current.derive(f"Harness 代码：{rationale[:80]}", code=new_code)
     errors = smoke_code(new_code)
     if errors:
         return current, reject(bench, candidate, current, "代码没有通过检查：" + "；".join(errors), "unsafe")

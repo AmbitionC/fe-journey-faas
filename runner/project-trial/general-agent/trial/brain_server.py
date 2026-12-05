@@ -8,7 +8,7 @@
 - 开跑前拿票据到后端领一次：函数有多个实例，只有后端知道这张票据用没用过、全站今天的用量还够不够。
 - 页面关了就停；跑完（包括超时、出错、断开）把实际用量报给后端。
 - 每次运行有轮次、总时长、输出量上限。
-- 无界面模式：只放行运行测试的命令，其余命令一律拒绝。
+- 无头模式：只放行运行测试的命令，其余命令一律拒绝。
 """
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ SCENARIOS = {
         "suffix": "\n\n（这是网页上的试用，轮次有限：查到能下结论就提交结论，然后用几句话说明根因和依据。）",
     },
 }
-# 命令都在隔离沙箱里执行，放行面可以宽一些；没列出的（比如 curl、pip）仍会被权限闸门拦下
+# 命令都在隔离沙箱里执行，放行面可以宽一些；没列出的（比如 curl、pip）仍会被权限校验拦下
 ALLOW = ["python*", "pytest*", "ls*", "cat *", "head*", "tail*", "grep*", "find*", "wc*", "echo*", "rm *",
          "git status*", "git diff*"]
 # 附在任务后面、不显示给用户：试用有轮次上限，让它做完就收尾
@@ -324,7 +324,7 @@ def public_event(event: Event) -> dict | None:
         out = {"type": "tool_end", "id": d["id"], "name": d["name"], "denied": d["denied"],
                "result": d["result"][:3000]}
         if d["denied"]:
-            out["arguments"] = d.get("arguments", {})  # 被权限闸门拦下的调用没有 tool_start
+            out["arguments"] = d.get("arguments", {})  # 被权限校验拦下的调用没有 tool_start
         return out
     return None
 

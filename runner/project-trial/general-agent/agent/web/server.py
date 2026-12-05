@@ -3,11 +3,11 @@
     python -m agent.web                      # 用自带的示例仓库 fixtures/store
     python -m agent.web --repo ../my-project  # 换成你自己的项目
 
-终端（agent/cli.py）、网站上的在线试用（trial/）和这里是三个外壳，装的是同一个内核：
+终端（agent/cli.py）、网站上的在线试用（trial/）和这里是三个入口，装的是同一个内核：
 都从 agent.build.build_coding_agent 拿 Agent，区别只在事件怎么显示、权限怎么确认、命令在哪执行。
 
 和在线试用不同的两点：
-- 命令直接在你的电脑上执行，没有沙箱。所以这里默认只放行跑测试和只读的命令，其余一律被权限闸门拦下。
+- 命令直接在你的电脑上执行，没有沙箱。所以这里默认只放行跑测试和只读的命令，其余一律被权限校验拦下。
 - Agent 不直接改你给的目录，而是先复制一份工作副本，在副本上干活。「重置」就是重新复制一份。
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).resolve().parent / "static"
 SKIP_DIRS = ("__pycache__", ".pytest_cache", ".git", ".venv", "node_modules", ".agent")
 MAX_FILE_BYTES = 200_000
-# 没有沙箱，放行面要窄：跑测试、看文件。没列出的命令在无界面模式下直接拒绝，页面上能看到被拦下的那一步
+# 没有沙箱，放行面要窄：跑测试、看文件。没列出的命令在无头模式下直接拒绝，页面上能看到被拦下的那一步
 ALLOW = ["python -m pytest*", "pytest*", "ls*", "cat *", "head *", "tail *", "grep *", "find *", "wc *",
          "git status*", "git diff*"]
 SAMPLES = [
@@ -69,7 +69,7 @@ def public_event(event: Event) -> dict | None:
         out = {"type": "tool_end", "id": d["id"], "name": d["name"], "denied": d["denied"],
                "result": d["result"][:6000]}
         if d["denied"]:
-            out["arguments"] = d.get("arguments", {})  # 被权限闸门拦下的调用没有 tool_start
+            out["arguments"] = d.get("arguments", {})  # 被权限校验拦下的调用没有 tool_start
         return out
     return None
 

@@ -30,9 +30,9 @@ class Generation:
     base: str                 # 这一代从哪个版本出发
     candidate: str = ""       # 提出的候选；没提出来为空
     outcome: str = ""         # admitted | rejected | no_change
-    rule: str = ""            # 被闸门的哪条规则拦下
+    rule: str = ""            # 被准入检查的哪条规则拦下
     reason: str = ""
-    score: float = 0.0        # 这一代结束后，当前版本在验收集上的通过率
+    score: float = 0.0        # 这一代结束后，当前版本在验证集上的通过率
     budget: int | None = None
     edit: int = 0             # 候选相对出发版本改了多少行
 
@@ -43,8 +43,8 @@ async def evolve_generations(bench: Bench, model, start: AgentVersion, generatio
     """返回（最后的当前版本，每一代的记录）。budget 是第一代的编辑预算，None 为不限。"""
     current, history, misses, turn = start, [], 0, 0
     accept = bench.split("accept")
-    # 画分数曲线要有起点的分数。只有这里和闸门会碰验收集，提案器看不到；结果有缓存，闸门不会再跑一遍
-    score = mean(r.passed for r in await bench.run(start, accept, "起点·验收集"))
+    # 画分数曲线要有起点的分数。只有这里和准入检查会碰验证集，优化器看不到；结果有缓存，准入检查不会再跑一遍
+    score = mean(r.passed for r in await bench.run(start, accept, "起点·验证集"))
     first = bench.store.last_generation() + 1
     bench.notify("generations_start", {"version": start.id, "score": score, "generations": generations})
 
@@ -55,7 +55,7 @@ async def evolve_generations(bench: Bench, model, start: AgentVersion, generatio
         after, decision = await LEVELS[level](bench, model, current)
         gen = Generation(no, level, current.id, score=score, budget=bench.budget)
         if decision is None:
-            gen.outcome, gen.reason = "no_change", "这一级没有提出需要过闸门的修改"
+            gen.outcome, gen.reason = "no_change", "这一级没有提出需要过准入检查的修改"
         else:
             gen.candidate, gen.rule, gen.reason = decision.candidate, decision.rule, decision.reason
             gen.outcome = "admitted" if decision.admitted else "rejected"

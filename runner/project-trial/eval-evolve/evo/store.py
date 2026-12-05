@@ -58,7 +58,7 @@ class Store:
         """把一个合入过的版本重新设为当前版本：删掉再插入，让它排到最后。"""
         row = self.db.execute("SELECT parent, note, body, status FROM version WHERE id=?", (version_id,)).fetchone()
         if row is None or row["status"] != "merged":
-            # 被闸门拒绝的、还没判定的候选，不能绕过闸门直接成为当前版本
+            # 被准入检查拒绝的、还没判定的候选，不能绕过准入检查直接成为当前版本
             raise ValueError(f"版本 {version_id} 没有合入过，不能设为当前版本")
         self.db.execute("DELETE FROM version WHERE id=?", (version_id,))
         self.db.execute("INSERT INTO version (id, parent, note, body, status, reason) VALUES (?,?,?,?,'merged',?)",
@@ -70,7 +70,7 @@ class Store:
             "SELECT id, parent, note, status, reason, created_at FROM version ORDER BY rowid")]
 
     def rejected_notes(self, limit: int = 8) -> list[str]:
-        """被拒绝的候选和拒绝理由，下一轮提案器要看，避免重复提出同样的修改。"""
+        """被拒绝的候选和拒绝理由，下一轮优化器要看，避免重复提出同样的修改。"""
         rows = self.db.execute(
             "SELECT note, reason FROM version WHERE status='rejected' ORDER BY rowid DESC LIMIT ?", (limit,))
         return [f"{r['note']} → 被拒绝：{r['reason']}" for r in rows]
@@ -89,7 +89,7 @@ class Store:
         return self.db.execute("SELECT COALESCE(MAX(no), 0) FROM generation").fetchone()[0]
 
     def accept_scores(self) -> dict[str, float]:
-        """每个版本在验收集上的通过率（跑过才有）。版本树上用。"""
+        """每个版本在验证集上的通过率（跑过才有）。版本树上用。"""
         return {r[0]: r[1] for r in self.db.execute(
             "SELECT version_id, AVG(passed) FROM run WHERE split='accept' GROUP BY version_id")}
 

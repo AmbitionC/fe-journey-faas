@@ -105,7 +105,7 @@ def render_tree(versions: list[dict], scores: dict[str, float], head: str | None
     lines: list[str] = []
 
     def walk(v: dict, prefix: str, branch: str, child_prefix: str) -> None:
-        score = f"  验收 {scores[v['id']]:.0%}" if v["id"] in scores else ""
+        score = f"  验证集 {scores[v['id']]:.0%}" if v["id"] in scores else ""
         why = f"  ｜{v['reason']}" if v["status"] == "rejected" and v["reason"] else ""
         here = "  ◀ 当前" if v["id"] == head else ""
         lines.append(f"{prefix}{branch}{mark.get(v['status'], '?')} {v['id']}  {v['note']}{score}{why}{here}")

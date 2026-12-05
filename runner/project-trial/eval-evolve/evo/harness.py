@@ -1,6 +1,6 @@
-"""版本里的“配置”和“外壳代码”两层怎么作用到被测 Agent 上。
+"""版本里的“配置”和“Harness 代码”两层怎么作用到被测 Agent 上。
 
-配置是一组有边界的旋钮；外壳代码是一个只含 transform_result 函数的小模块，
+配置是一组有边界的旋钮；Harness 代码是一个只含 transform_result 函数的小模块，
 加载前先做静态检查：进化链路产出的代码不能随便 import、不能碰文件和网络。
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ class Subset:
         return None if self.required <= set(v) else f"必须包含 {sorted(self.required)}"
 
 
-# 提案器能动的范围。范围之外的修改直接拒绝，连评测都不跑。
+# 优化器能动的范围。范围之外的修改直接拒绝，连评测都不跑。
 BOUNDS: dict[str, Int | Text | Subset] = {
     "loop.max_turns": Int(6, 60),
     "tools.enabled": Subset(ALL_TOOLS, {"read_file", "run_command"}),
@@ -79,7 +79,7 @@ def clip(text: str, limit: int) -> str:
     return f"{text[:head]}\n……（中间省略 {len(text) - limit} 字）……\n{text[-tail:]}"
 
 
-# ── 外壳代码 ──
+# ── Harness 代码 ──
 ALLOWED_IMPORTS = {"re", "json", "textwrap"}
 BANNED_NAMES = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "getattr", "setattr",
                 "delattr", "input", "breakpoint", "vars"}
@@ -154,7 +154,7 @@ def smoke_code(source: str) -> list[str]:
 
 
 def result_hook(config: dict[str, Any], code: str) -> Callable[[str, dict, str], str]:
-    """把配置里的截断、编辑后提醒，和外壳代码的 transform_result 串成一个钩子。"""
+    """把配置里的截断、编辑后提醒，和 Harness 代码的 transform_result 串成一个钩子。"""
     cfg = effective_config(config)
     custom = load_hook(code) if code.strip() else None
 
