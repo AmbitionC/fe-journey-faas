@@ -1,4 +1,4 @@
-"""准入闸门：候选版本在验收集上更好、并且在回归集上不退步，才合入。四级进化共用这一道门。"""
+"""准入检查：候选版本在验证集上更好、并且在回归集上不退步，才合入。四级进化共用这一道门。"""
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +19,7 @@ Notify = Callable[[str, dict], None]
 
 @dataclass
 class Bench:
-    """一次进化用到的全部部件。提案器只许碰 evolve 集，闸门才碰另外两套。"""
+    """一次进化用到的全部部件。优化器只许碰 evolve 集，准入检查才碰另外两套。"""
     agent: AgentUnderTest
     grader: Grader
     tasks: list[Task]
@@ -28,7 +28,7 @@ class Bench:
     concurrency: int = 4
     notify: Notify = lambda kind, data: None
     max_cost_ratio: float = 1.5      # 候选的平均用量最多是基线的多少倍
-    min_gain: float = 0.0            # 波动门槛：验收集通过率的提升要超过它才算数。用同一版本连跑两遍的差值来定
+    min_gain: float = 0.0            # 噪声阈值：验证集通过率的提升要超过它才算数。用同一版本连跑两遍的差值来定
     run_timeout: float = 600         # 单次运行的时间上限（秒）
     budget: int | None = None        # 编辑预算：这一代最多改多少行。None 为不限（单跑一轮时的默认）
     _cache: dict = field(default_factory=dict)
@@ -40,7 +40,7 @@ class Bench:
         return next(t for t in self.tasks if t.id == task_id)
 
     def limits(self) -> str:
-        """附在提案器输入末尾的一段话：把这一代的约束提前告诉它，省得提出来再被拦下。"""
+        """附在优化器输入末尾的一段话：把这一代的约束提前告诉它，省得提出来再被拦下。"""
         if self.budget is None:
             return ""
         return (f"\n\n这一代的约束：改动不能超过 {self.budget} 行（改写一行算一行）；"
@@ -86,13 +86,13 @@ def reject(bench: Bench, candidate: AgentVersion, baseline: AgentVersion, reason
 
 
 def precheck(bench: Bench, candidate: AgentVersion, baseline: AgentVersion) -> Decision | None:
-    """编辑预算。在花钱评测之前判；各级提案器在自己的小范围验证之前也会先调一次。"""
+    """编辑预算。在花钱评测之前判；各级优化器在自己的小范围验证之前也会先调一次。"""
     rule, reason = violations(baseline, candidate, bench.budget, task_terms(bench.split("evolve")))
     return reject(bench, candidate, baseline, reason, rule) if rule else None
 
 
 async def admit(bench: Bench, candidate: AgentVersion, baseline: AgentVersion) -> Decision:
-    """先判编辑预算，再跑回归集（便宜，且一票否决），最后跑验收集。"""
+    """先判编辑预算，再跑回归集（便宜，且一票否决），最后跑验证集。"""
     bench.store.save_version(candidate, "candidate")
     if candidate.id == baseline.id:
         decision = Decision(False, "候选与基线内容相同", rule="same", candidate=candidate.id)
@@ -116,21 +116,21 @@ async def admit(bench: Bench, candidate: AgentVersion, baseline: AgentVersion) -
                             regress_skipped=skipped)
     else:
         accept = bench.split("accept")
-        base_a, cand_a = await asyncio.gather(bench.run(baseline, accept, "基线·验收集"),
-                                              bench.run(candidate, accept, "候选·验收集"))
+        base_a, cand_a = await asyncio.gather(bench.run(baseline, accept, "基线·验证集"),
+                                              bench.run(candidate, accept, "候选·验证集"))
         cmp = compare(base_a, cand_a)
         if cmp["cand"]["mean"] <= cmp["base"]["mean"]:
-            decision = Decision(False, f"验收集没有变好（{cmp['base']['mean']:.0%} → {cmp['cand']['mean']:.0%}）", cmp,
+            decision = Decision(False, f"验证集没有变好（{cmp['base']['mean']:.0%} → {cmp['cand']['mean']:.0%}）", cmp,
                                 rule="no_gain", regress_skipped=skipped)
         elif cmp["cand"]["mean"] - cmp["base"]["mean"] <= bench.min_gain:
-            decision = Decision(False, f"验收集 {cmp['base']['mean']:.0%} → {cmp['cand']['mean']:.0%}，"
-                                       f"提升没有超过波动门槛 {bench.min_gain:.0%}，不算数", cmp,
+            decision = Decision(False, f"验证集 {cmp['base']['mean']:.0%} → {cmp['cand']['mean']:.0%}，"
+                                       f"提升没有超过噪声阈值 {bench.min_gain:.0%}，不算数", cmp,
                                 rule="noise", regress_skipped=skipped)
         elif tokens(base_a) and tokens(cand_a) > tokens(base_a) * bench.max_cost_ratio:
-            decision = Decision(False, f"验收集变好了，但平均用量是基线的 {tokens(cand_a) / tokens(base_a):.1f} 倍，"
+            decision = Decision(False, f"验证集变好了，但平均用量是基线的 {tokens(cand_a) / tokens(base_a):.1f} 倍，"
                                        f"超过上限 {bench.max_cost_ratio} 倍", cmp, rule="cost", regress_skipped=skipped)
         else:
-            decision = Decision(True, f"验收集 {cmp['base']['mean']:.0%} → {cmp['cand']['mean']:.0%}，{held}", cmp,
+            decision = Decision(True, f"验证集 {cmp['base']['mean']:.0%} → {cmp['cand']['mean']:.0%}，{held}", cmp,
                                 rule="admitted", regress_skipped=skipped)
     decision.candidate = candidate.id
     bench.store.save_version(candidate, "merged" if decision.admitted else "rejected", decision.reason)

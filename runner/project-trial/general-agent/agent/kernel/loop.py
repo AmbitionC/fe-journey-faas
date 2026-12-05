@@ -135,7 +135,7 @@ class Agent:
         return [Message("tool", r, tool_call_id=c.id) for c, r in zip(calls, results)]
 
     async def _guarded_execute(self, call: ToolCall) -> str:
-        """过权限闸门、带超时地执行、把异常转成文字。"""
+        """过权限校验、带超时地执行、把异常转成文字。"""
         problem = self.registry.validate(call)
         if problem:
             return problem
@@ -148,7 +148,7 @@ class Agent:
                                          "arguments": call.arguments}))
             return verdict.reason
         blocked = await self.hooks.before(call) if self.hooks else None
-        if blocked:      # 钩子排在闸门后面：闸门不让做的事，钩子没有机会放行
+        if blocked:      # 钩子排在权限校验后面：权限校验不让做的事，钩子没有机会放行
             self.session.note("tool_denied", id=call.id, name=call.name, reason=blocked)
             self.emit(Event("tool_end", {"id": call.id, "name": call.name, "denied": True, "result": blocked,
                                          "arguments": call.arguments}))

@@ -1,4 +1,4 @@
-"""权限闸门：拒绝规则优先于放行规则，规则优先于默认行为。"""
+"""权限校验：拒绝规则优先于放行规则，规则优先于默认行为。"""
 from __future__ import annotations
 
 import fnmatch
@@ -145,7 +145,7 @@ class PermissionGate:
     # --- 对外入口 -------------------------------------------------------
     async def check(self, tool: Tool, call: ToolCall) -> Verdict:
         if self.plan_mode and not tool.read_only:
-            # 计划模式靠闸门强制，不靠提示词里的一句“请先不要动手”
+            # 计划模式靠权限校验强制，不靠提示词里的一句“请先不要动手”
             return Verdict(False, f"现在是计划模式，只能查看不能改动，{call.name} 没有执行。"
                                   "请继续用只读的工具了解情况，然后直接用文字给出计划，等用户同意后再动手。")
         decision, reason = self.decide(tool, call)
@@ -155,7 +155,7 @@ class PermissionGate:
         if decision == "deny":
             return Verdict(False, f"这次操作被拒绝：{shown}\n原因：{reason}\n请不要重试同样的操作，换一种方式继续，或者向用户说明情况。")
         if self.headless or self.asker is None:
-            return Verdict(False, f"这次操作需要用户确认，但当前是无界面模式，已视为拒绝：{shown}\n请换一种不需要确认的方式继续，或者说明无法完成的原因。")
+            return Verdict(False, f"这次操作需要用户确认，但当前是无头模式，已视为拒绝：{shown}\n请换一种不需要确认的方式继续，或者说明无法完成的原因。")
         answer = await self.asker(call, reason)
         if answer.choice == "deny":
             note = f"\n用户说明：{answer.note}" if answer.note else ""

@@ -123,5 +123,5 @@ def setup(api) -> None:
             return "你还没有提交评审结论。请把发现的问题用 add_finding 登记完，再调用 submit_review。"
         return None
 
-    # 给测试和外壳留的把手：评审结果不必再去解析报告文件
+    # 给测试和入口留的把手：评审结果不必再去解析报告文件
     api.findings, api.review = findings, review

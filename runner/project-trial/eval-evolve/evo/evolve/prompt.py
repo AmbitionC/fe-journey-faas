@@ -47,7 +47,7 @@ TEMPLATE = """当前提示词：
 @dataclass
 class Candidate:
     version: AgentVersion
-    scores: dict[str, float]          # 任务编号 → 平均通过率（只在进化集上）
+    scores: dict[str, float]          # 任务编号 → 平均通过率（只在训练集上）
     diagnosis: str = ""
 
 
@@ -93,7 +93,7 @@ async def evolve_prompt(bench: Bench, model, current: AgentVersion, rounds: int 
     rng = random.Random(seed)
     evolve_set = bench.split("evolve")
     tasks = {t.id: t for t in evolve_set}
-    pool = [Candidate(current, scores_of(await bench.run(current, evolve_set, "基线·进化集")))]
+    pool = [Candidate(current, scores_of(await bench.run(current, evolve_set, "基线·训练集")))]
     rejected = bench.store.rejected_notes()
 
     for round_no in range(1, rounds + 1):
@@ -101,7 +101,7 @@ async def evolve_prompt(bench: Bench, model, current: AgentVersion, rounds: int 
         # 小批量里优先放父代没做对的任务：全是做对的题，反思不出东西
         failing = [t for t in evolve_set if parent.scores.get(t.id, 0) < 1]
         if not failing:
-            bench.notify("note", {"text": f"第 {round_no} 轮：进化集已全部通过，没有可反思的失败"})
+            bench.notify("note", {"text": f"第 {round_no} 轮：训练集已全部通过，没有可反思的失败"})
             break
         rest = [t for t in evolve_set if t not in failing]
         rng.shuffle(failing), rng.shuffle(rest)
@@ -123,7 +123,7 @@ async def evolve_prompt(bench: Bench, model, current: AgentVersion, rounds: int 
             rejected.append(f"{child.note}（小批量上没有比父代好）")
             bench.store.save_version(child, "rejected", "小批量上没有比父代好")
             continue
-        pool.append(Candidate(child, scores_of(await bench.run(child, evolve_set, f"第 {round_no} 轮·子代进化集")),
+        pool.append(Candidate(child, scores_of(await bench.run(child, evolve_set, f"第 {round_no} 轮·子代训练集")),
                               diagnosis))
 
     best = max(pool, key=lambda c: (mean(c.scores.values()) if c.scores else 0.0, c is not pool[0]))

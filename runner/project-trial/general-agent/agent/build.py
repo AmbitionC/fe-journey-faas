@@ -1,4 +1,4 @@
-"""把各部件装配成一个可运行的 Agent。终端、无界面评测、网页试用都从这里拿同一个内核。"""
+"""把各部件装配成一个可运行的 Agent。终端、无头评测、网页试用都从这里拿同一个内核。"""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -94,7 +94,7 @@ def build_coding_agent(model: ModelClient, cwd: str | Path, *, rules: list[Rule]
 
     if subagents:
         def make_sub(sub_registry: ToolRegistry, prompt: str, depth: int) -> Agent:
-            # 子任务与主任务共用同一个闸门，没有例外
+            # 子任务与主任务共用同一个权限校验，没有例外
             return Agent(model, sub_registry, gate, prompt, max_turns=30, context=context(), depth=depth,
                          on_event=None)
 
@@ -104,5 +104,5 @@ def build_coding_agent(model: ModelClient, cwd: str | Path, *, rules: list[Rule]
     agent = Agent(model, registry, gate, system, session=Session(session_file), on_event=on_event,
                   max_turns=max_turns, context=context(),
                   hooks=host if host.apis or host.file_hooks else None)
-    agent.extensions = host  # 终端外壳从这里拿扩展登记的斜杠命令
+    agent.extensions = host  # 终端入口从这里拿扩展登记的斜杠命令
     return agent

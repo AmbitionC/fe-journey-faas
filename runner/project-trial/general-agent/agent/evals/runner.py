@@ -100,7 +100,7 @@ async def run_task(task: Task, model: ModelClient, sessions_dir: Path, run_index
         before = snapshot(workdir, task.forbid_changes)
         sessions_dir.mkdir(parents=True, exist_ok=True)
         session_file = sessions_dir / f"{task.id}-{run_index}.jsonl"
-        # 无界面模式：需要询问的一律视为拒绝，放行规则必须显式写在任务里
+        # 无头模式：需要询问的一律视为拒绝，放行规则必须显式写在任务里
         rules = [Rule("run_command", p, "allow") for p in task.allow] + [Rule(t, "*", "allow") for t in WRITE_TOOLS]
         agent = build_coding_agent(model, workdir, rules=rules, headless=True, session_file=session_file,
                                    **{"max_turns": task.max_turns, "home": tmp, **(build or {})})

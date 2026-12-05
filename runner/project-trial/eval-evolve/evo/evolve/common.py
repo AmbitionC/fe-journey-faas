@@ -1,4 +1,4 @@
-"""四级提案器共用的小工具：从模型回复里取 JSON、把一次运行压成给模型看的摘要。"""
+"""四级优化器共用的小工具：从模型回复里取 JSON、把一次运行压成给模型看的摘要。"""
 from __future__ import annotations
 
 import json
@@ -52,7 +52,7 @@ def extract_block(text: str, tag: str) -> str:
 
 
 def trace_summary(record: RunRecord, max_steps: int = 14, width: int = 160) -> str:
-    """把轨迹压成“第几步调了什么、结果开头是什么”。提案器看的是这个，而不是几万字的原始轨迹。"""
+    """把轨迹压成“第几步调了什么、结果开头是什么”。优化器看的是这个，而不是几万字的原始轨迹。"""
     steps, results = [], {}
     for m in record.trajectory:
         if m.get("role") == "tool":

@@ -1,6 +1,6 @@
 """被测对象的适配器，以及平台自己用的文本模型封装。
 
-GeneralAgentAdapter 把第一个项目（从零手写通用 Agent）的无界面模式接进来。
+GeneralAgentAdapter 把第一个项目（从零手写通用 Agent）的无头模式接进来。
 接别的 Agent 时照着写一个 run() 即可。
 """
 from __future__ import annotations

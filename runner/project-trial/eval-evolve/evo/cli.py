@@ -71,7 +71,7 @@ def show(kind: str, data: dict) -> None:
         print(f"\n══ 第 {data['no']} 代：{data['level']}（从 {data['base']} 出发"
               + (f"，最多改 {data['budget']} 行" if data["budget"] is not None else "") + "）══")
     elif kind == "generation_end":
-        print(f"   这一代之后验收集通过率 {data['score']:.0%}")
+        print(f"   这一代之后验证集通过率 {data['score']:.0%}")
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -94,7 +94,7 @@ async def run(args: argparse.Namespace) -> int:
             print(report.render_tree(store.versions(), store.accept_scores(), head.id if head else None))
             for g in store.generations():
                 what = {"admitted": "合入", "rejected": "拦下", "no_change": "没有提出修改"}[g["outcome"]]
-                print(f"第 {g['no']} 代  {g['level']:<8}  {what}  验收 {g['score']:.0%}"
+                print(f"第 {g['no']} 代  {g['level']:<8}  {what}  验证集 {g['score']:.0%}"
                       + (f"  改动 {g['edit']} 行" if g["candidate"] else "")
                       + (f"（上限 {g['budget']}）" if g["candidate"] and g["budget"] is not None else "")
                       + f"  {g['reason']}")
@@ -154,7 +154,7 @@ async def run(args: argparse.Namespace) -> int:
                     "code": evolve_code}[args.level]
             after, decision = await step(bench, text_model, before)
             if decision is None:
-                print("\n这一轮没有产生需要过闸门的候选。")
+                print("\n这一轮没有产生需要过准入检查的候选。")
             print(f"\n当前版本：{after.id}" + ("（未变）" if after.id == before.id else f"（上一个 {before.id}）"))
             return 0
         return 2
@@ -189,7 +189,7 @@ def main() -> None:
                         "连续多代时是第一代的预算，之后逐代收紧，默认 20")
     v.add_argument("--budget-decay", type=float, default=0.7, help="连续多代时预算每代乘以多少")
     v.add_argument("--min-gain", type=float, default=0.0,
-                   help="验收集至少要涨多少才算数（0.1 即 10 个百分点），用来挡掉重复运行之间的随机波动")
+                   help="验证集至少要涨多少才算数（0.1 即 10 个百分点），用来挡掉重复运行之间的随机波动")
     common(v)
     r = sub.add_parser("report", help="可靠性报告；带 --base 时做两个版本的对比")
     r.add_argument("version")

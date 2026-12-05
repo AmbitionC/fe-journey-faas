@@ -90,7 +90,7 @@ async def mount_mcp_server(name: str, session: StdioMcpSession, registry: ToolRe
             description=t.get("description") or "",
             parameters=t.get("inputSchema") or {"type": "object", "properties": {}},
             run=run,
-            read_only=False,  # 别人写的代码，默认当作会改东西，每次调用都过权限闸门
+            read_only=False,  # 别人写的代码，默认当作会改东西，每次调用都过权限校验
         ))
     return listed
 

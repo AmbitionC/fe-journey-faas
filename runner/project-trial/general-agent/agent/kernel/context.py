@@ -1,4 +1,4 @@
-"""上下文管理器：三道防线里的后两道。第一道（结果进上下文前截断）在工具注册表里。"""
+"""上下文管理器：三级压缩里的后两级。第一级（结果进上下文前截断）在工具注册表里。"""
 from __future__ import annotations
 
 from dataclasses import dataclass

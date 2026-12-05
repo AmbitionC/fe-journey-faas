@@ -67,7 +67,7 @@ class CommandGrader:
             return Grade(False, "检查命令超时")
         tail = output.strip()[-600:]
         if code != 0:
-            # 理由要具体到哪条断言失败：失败分析和提案器只能看到这段文字
+            # 理由要具体到哪条断言失败：失败分析和优化器只能看到这段文字
             return Grade(False, f"检查命令退出码 {code}。输出末尾：\n{tail}", evidence={"tail": tail})
         return Grade(True, "检查命令通过，受保护文件未改动", evidence={"tail": tail})
 
