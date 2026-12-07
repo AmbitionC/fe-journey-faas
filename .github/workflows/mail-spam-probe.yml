@@ -22,8 +22,14 @@ jobs:
       DM_SMTP_PASS: ${{ secrets.DM_SMTP_PASS }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: AmbitionC/invest-model
+          ref: master
+          token: ${{ secrets.INVEST_GH_PAT || secrets.GH_TOKEN }}
+          path: invest-model-src
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: 探针
-        run: python scripts/mail-spam-probe.py ops/mail-probe
+        run: python scripts/mail-spam-probe.py invest-model-src $(grep -oE "[0-9]{8}" ops/mail-probe.trigger)
