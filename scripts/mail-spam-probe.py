@@ -16,6 +16,9 @@ from pathlib import Path
 UNSUB = "退订或修改：登录 invest-journey.cn →「历史消息」→ 订阅设置，清空邮箱即可。"
 host = os.environ.get("DM_SMTP_HOST") or "smtpdm.aliyun.com"
 user, pwd = os.environ["DM_SMTP_USER"], os.environ["DM_SMTP_PASS"]
+# PROBE_TO＝真实收件人（如 owner 自检邮箱），只发原样版本；不设＝发给发信地址自己、测全部变体
+to = os.environ.get("PROBE_TO") or user
+plain_only = bool(os.environ.get("PROBE_TO"))
 # 样本从私有仓 invest-model 读（本仓公开，会员内容不进本仓）：argv[1]＝invest-model 根目录，
 # argv[2:]＝要测的市场观察日期。每个日期测两种：原样 / 末尾带 7 天体验到期尾注（与 _trial_footer 同文）。
 FOOTER = ("你的会员体验还剩 2 天（12 月 8 日结束），到期后这类邮件停发。"
@@ -30,7 +33,10 @@ for d in sys.argv[2:]:
     b += "\n（市场观察，仅供参考，不构成投资建议）"
     samples += [(f"{d}_plain", t, b), (f"{d}_trial_footer", t, b + "\n\n" + FOOTER),
                 (f"{d}_footer_nolink", t, b + "\n\n" + FOOTER_NOLINK)]
-samples.append(("footer_only", "你的会员体验还剩 2 天", FOOTER))
+if plain_only:
+    samples = [x for x in samples if x[0].endswith("_plain")]
+else:
+  samples.append(("footer_only", "你的会员体验还剩 2 天", FOOTER))
 bad = 0
 for name, title, body in samples:
     class f: pass
@@ -38,11 +44,11 @@ for name, title, body in samples:
     msg = MIMEText(f"【{title}】\n{body.strip()}\n\n——\n{UNSUB}", "plain", "utf-8")
     msg["Subject"] = Header(title, "utf-8")
     msg["From"] = formataddr(("Invest Journey", user))
-    msg["To"] = user
+    msg["To"] = to
     try:
         with smtplib.SMTP_SSL(host, 465, timeout=20) as sm:
             sm.login(user, pwd)
-            sm.sendmail(user, [user], msg.as_string())
+            sm.sendmail(user, [to], msg.as_string())
         print(f"ACCEPTED  {f.name}")
     except smtplib.SMTPResponseException as e:
         bad += 1

@@ -20,6 +20,7 @@ jobs:
       DM_SMTP_HOST: ${{ vars.DM_SMTP_HOST }}
       DM_SMTP_USER: ${{ secrets.DM_SMTP_USER }}
       DM_SMTP_PASS: ${{ secrets.DM_SMTP_PASS }}
+      PROBE_TO_OWNER: ${{ secrets.ALERT_SELFTEST_TO }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -32,4 +33,6 @@ jobs:
         with:
           python-version: '3.11'
       - name: 探针
-        run: python scripts/mail-spam-probe.py invest-model-src $(grep -oE "[0-9]{8}" ops/mail-probe.trigger)
+        run: |
+          if grep -q owner ops/mail-probe.trigger; then export PROBE_TO="$PROBE_TO_OWNER"; fi
+          python scripts/mail-spam-probe.py invest-model-src $(grep -oE "[0-9]{8}" ops/mail-probe.trigger)
