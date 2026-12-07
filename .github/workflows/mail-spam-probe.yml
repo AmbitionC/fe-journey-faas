@@ -1,0 +1,29 @@
+name: mail-spam-probe
+
+# 订阅提醒邮件内容反垃圾探针（见 scripts/mail-spam-probe.py）：发到发信地址自己，不打扰用户。
+# 触发：push ops/mail-probe.trigger（任意分支，部署工作流忽略 ops/**），或手动触发。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ops/mail-probe.trigger'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DM_SMTP_HOST: ${{ vars.DM_SMTP_HOST }}
+      DM_SMTP_USER: ${{ secrets.DM_SMTP_USER }}
+      DM_SMTP_PASS: ${{ secrets.DM_SMTP_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 探针
+        run: python scripts/mail-spam-probe.py ops/mail-probe
