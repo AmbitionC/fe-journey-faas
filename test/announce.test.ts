@@ -233,4 +233,3 @@ describe('待生效补偿：回来那天才开始算', () => {
     assert.strictEqual(await svc.activatePending('guest:1.2.3.4'), 0);
   });
 });
-});
