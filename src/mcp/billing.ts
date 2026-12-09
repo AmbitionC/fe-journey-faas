@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 import { NoticeStore } from '../service/notice/store';
 import { QueryFn, Product } from './store';
 import { SITES, rechargeLink } from './sites';
+import { AnnounceInput, runAnnouncement } from './announce';
 
 /**
  * Journey 点计费：账户余额、会员档位、按次扣点、订单。
@@ -1144,6 +1145,11 @@ export class BillingStore {
    * 站内信：两站登录后弹窗（mcp_notice），同时进 Agent Journey 顶栏铃铛的消息中心（user_notice）。
    * 铃铛那份是附带效果，写不进不影响弹窗。
    */
+  /** 全站公告群发（见 ./announce.ts） */
+  announce(input: AnnounceInput) {
+    return runAnnouncement(this.q, input);
+  }
+
   async addNotice(
     userId: string,
     title: string,

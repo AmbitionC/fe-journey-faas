@@ -13,7 +13,8 @@ export type NoticeSource =
   | 'treehole'
   | 'badge'
   | 'member'
-  | 'referral';
+  | 'referral'
+  | 'site';
 
 /** 可以在「通知设置」里关掉的类别；关掉后照样记录，只是不亮红点 */
 export type MuteKey = 'like' | 'treehole' | 'system';
@@ -48,6 +49,9 @@ export const KINDS: Record<string, KindDef> = {
   order_revoked: { category: 'system', source: 'member', merge: false },
   order_restored: { category: 'system', source: 'member', merge: false },
   referral_reward: { category: 'system', source: 'referral', merge: false },
+  // 管理员群发的全站公告（mcp/announce.ts）；会员版带补偿说明，图标用会员的
+  announce: { category: 'system', source: 'site', merge: false },
+  announce_member: { category: 'system', source: 'member', merge: false },
 };
 
 export const SOURCE_LABEL: Record<NoticeSource, string> = {
@@ -56,6 +60,7 @@ export const SOURCE_LABEL: Record<NoticeSource, string> = {
   badge: '徽章',
   member: '会员',
   referral: '邀请',
+  site: '公告',
 };
 
 /** 树洞原来的 kind → 消息中心的 kind */

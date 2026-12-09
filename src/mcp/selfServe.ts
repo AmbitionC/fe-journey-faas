@@ -30,6 +30,7 @@ import { describeEntry, entryProps, sanitizeEntry } from './attribution';
 import { notifySafely, PayEvent, yuan } from './payNotify';
 import type { Product } from './store';
 import { isProduct, payReturnUrl, siteOf } from './sites';
+import { validateAnnounce } from './announce';
 
 /**
  * 自助开通与购买（/mcp/pricing、/mcp/me/*），以及管理端的订单/点数/看板（/mcp/admin/* 的计费部分）。
@@ -1034,6 +1035,15 @@ export async function handleBillingAdmin(
       status: 200,
       body: { success: true, data: await rt.billing.getAccount(userId) },
     };
+  }
+  // 全站公告群发（+ 会员补偿天数）。默认 dryRun，显式传 dryRun:false 才真发；同一 key 幂等。
+  if (path === '/mcp/admin/announce' && method === 'POST') {
+    const input = validateAnnounce(data);
+    if (typeof input === 'string')
+      return { status: 400, body: { success: false, message: input } };
+    const res = await rt.billing.announce(input);
+    console.log('[announce]', input.key, await actor(), JSON.stringify(res));
+    return { status: 200, body: { success: true, data: res } };
   }
   if (path === '/mcp/admin/points/grant' && method === 'POST') {
     const userId = String(data.userId || '').trim();
