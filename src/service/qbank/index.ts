@@ -15,9 +15,20 @@ import {
 } from '../../common/leaderboard';
 import { beijingDate } from '../../common/readingQuota';
 import { R } from '../../common/base.error.utils';
+import { AiProxyService } from '../ai/proxy';
+import {
+  OPEN_MIN_CHARS,
+  OpenGrade,
+  buildAiAnswerPrompt,
+  buildGradePrompt,
+  countChars,
+  openMaxChars,
+  parseGrade,
+} from '../../common/qbankOpen';
 import {
   PickFilter,
   QBANK_DAILY_FREE,
+  QBANK_FREE_GRADES,
   QBANK_MAX_PICK,
   QbankIndexEntry,
   QbankPaper,
@@ -26,6 +37,7 @@ import {
   countTree,
   decideAnswer,
   groupShuffle,
+  isOpen,
   isCorrect,
   matches,
   normChoice,
@@ -70,6 +82,12 @@ export class QbankService {
 
   @Inject()
   publicProfileService: PublicProfileService;
+
+  @Inject()
+  aiProxy: AiProxyService;
+
+  /** 测试替身：(system, user, maxTokens) → 模型输出 */
+  llm?: (system: string, user: string, maxTokens: number) => Promise<string | null>;
 
   private static mem = new Map<string, Cached<any>>();
   private schemaReady: Promise<void> | null = null;
@@ -117,6 +135,18 @@ export class QbankService {
           created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
           KEY idx_qbank_log_at (created_at),
           KEY idx_qbank_log_user (user_id, created_at)
+        ) DEFAULT CHARSET=utf8mb4`),
+        // 主观题：每人每题只留最后一次作答和打分
+        this.q(`CREATE TABLE IF NOT EXISTS qbank_open (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          user_id VARCHAR(64) NOT NULL,
+          track VARCHAR(16) NOT NULL,
+          qid VARCHAR(48) NOT NULL,
+          answer_text MEDIUMTEXT NOT NULL,
+          score INT NOT NULL,
+          result TEXT NOT NULL,
+          updated_at DATETIME NOT NULL,
+          UNIQUE KEY uk_qbank_open (user_id, qid)
         ) DEFAULT CHARSET=utf8mb4`),
       ])
         .then(() => undefined)
@@ -338,11 +368,15 @@ export class QbankService {
       qs.map(q => q.material).filter(Boolean) as string[]
     );
     const paperMeta = new Map(papers.map(p => [p.slug, p]));
+    const openIds = qs.filter(q => isOpen(q) && mine.has(q.id)).map(q => q.id);
+    const openMine = uid ? await this.openRecords(uid, openIds) : new Map();
+    const aiAnswers = await this.cachedAiAnswers(openIds);
     return {
       total,
       questions: qs.map(q => {
         const r = mine.get(q.id);
         const p = paperMeta.get(paperOf(q.id));
+        const o = openMine.get(q.id);
         return {
           ...publicQuestion(q),
           paperTitle: p?.title || '',
@@ -354,6 +388,16 @@ export class QbankService {
                 wrong: !!Number(r.wrong_active),
                 answer: q.answer,
                 analysis: q.analysis,
+                ...(o
+                  ? {
+                      open: {
+                        text: o.text,
+                        grade: o.grade,
+                        reference: q.reference || null,
+                        aiAnswer: aiAnswers.get(q.id) || null,
+                      },
+                    }
+                  : {}),
               }
             : null,
         };
@@ -466,6 +510,167 @@ export class QbankService {
           ? Number(stat[0].c) / Number(stat[0].n)
           : null,
       quota: { login: true, member, used: d.used, quota: d.quota },
+    };
+  }
+
+  // ---------------- 主观题 ----------------
+
+  private async openRecords(uid: string, qids: string[]) {
+    const out = new Map<string, { text: string; grade: OpenGrade }>();
+    if (!qids.length) return out;
+    const rows = await this.q(
+      `SELECT qid, answer_text, result FROM qbank_open WHERE user_id = ? AND qid IN (${qids
+        .map(() => '?')
+        .join(',')})`,
+      [uid, ...qids]
+    ).catch(() => []);
+    for (const r of rows as any[]) {
+      try {
+        out.set(r.qid, { text: r.answer_text, grade: JSON.parse(r.result) });
+      } catch {
+        /* 坏记录跳过 */
+      }
+    }
+    return out;
+  }
+
+  private aiAnswerKey = (qid: string) => `qbank:aians:${qid}`;
+
+  private async cachedAiAnswers(qids: string[]) {
+    const out = new Map<string, string>();
+    await Promise.all(
+      qids.map(async id => {
+        const v = await this.redisService
+          .get(this.aiAnswerKey(id))
+          .catch(() => null);
+        if (v) out.set(id, v);
+      })
+    );
+    return out;
+  }
+
+  private async callLlm(
+    system: string,
+    user: string,
+    maxTokens: number,
+    timeoutMs: number,
+    uid: string,
+    module: string,
+    json: boolean
+  ): Promise<string | null> {
+    if (this.llm) return this.llm(system, user, maxTokens);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        this.aiProxy
+          .completeWith(system, user, { userId: uid, module, json, maxTokens })
+          .then(r => r.content),
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), timeoutMs);
+        }),
+      ]);
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** 没有标准答案的题：AI 推荐答案全站共用一份，第一次有人交卷时生成并缓存半年 */
+  private async aiAnswerFor(
+    q: QbankQuestion,
+    material: string | null,
+    uid: string
+  ): Promise<string | null> {
+    if (q.reference?.text?.trim()) return null;
+    const key = this.aiAnswerKey(q.id);
+    const cached = await this.redisService.get(key).catch(() => null);
+    if (cached) return cached;
+    const { system, user } = buildAiAnswerPrompt(q, material);
+    const out = (
+      await this.callLlm(system, user, 2500, 60000, uid, 'qbank_ai_answer', false)
+    )?.trim();
+    if (out)
+      await this.redisService
+        .set(key, out, 'EX', 180 * 86400)
+        .catch(() => undefined);
+    return out || null;
+  }
+
+  /**
+   * 主观题交卷：AI 按标准答案（有的话）或通用维度打分，并附标准答案 / AI 推荐答案。
+   * 额度：算一道新题（和选择题共用每天 10 道）；非会员另外每天只能 AI 打分 1 次（模型有成本）。
+   * 打分失败不扣打分次数。
+   */
+  async gradeOpen(uid: string, track: QbankTrack, qid: string, raw: string) {
+    const hit = await this.question(track, qid);
+    if (!hit || !isOpen(hit.q)) throw R.validateError('题目不存在');
+    const { q, p } = hit;
+    const text = String(raw || '').trim();
+    const n = countChars(text);
+    if (n < OPEN_MIN_CHARS)
+      throw R.validateError(`至少写 ${OPEN_MIN_CHARS} 个字再交`);
+    if (n > openMaxChars(q))
+      throw R.validateError(`答案太长了，控制在 ${openMaxChars(q)} 字以内`);
+    await this.ensureSchema();
+    const member = await this.entitlementService
+      .isMember(uid)
+      .catch(() => false);
+    const prev = (await this.attempts(uid, track, [qid]))[0];
+    const used = await this.usedToday(uid);
+    const d = decideAnswer(member, used, !!prev);
+    const quota = { login: true, member, used: d.used, quota: d.quota };
+    if (!d.allowed) return { allowed: false, reason: 'quota', quota };
+    const gradeKey = `qbank:grade:${uid}:${beijingDate()}`;
+    if (!member) {
+      const times = Number(await this.redisService.incr(gradeKey));
+      if (times === 1)
+        await this.redisService.expire(gradeKey, 2 * 86400).catch(() => 0);
+      if (times > QBANK_FREE_GRADES)
+        return {
+          allowed: false,
+          reason: 'grade',
+          quota: { ...quota, used },
+        };
+    }
+    const material = q.material ? p.materials?.[q.material]?.text || null : null;
+    const { system, user } = buildGradePrompt(q, material, text);
+    const [rawGrade, aiAnswer] = await Promise.all([
+      this.callLlm(system, user, 1500, 45000, uid, 'qbank_grade', true),
+      this.aiAnswerFor(q, material, uid).catch(() => null),
+    ]);
+    const grade = parseGrade(rawGrade, q);
+    if (!grade) {
+      if (!member) await this.redisService.decr(gradeKey).catch(() => 0);
+      throw R.error('打分没成功，稍后再交一次（这次不算次数）');
+    }
+    const now = new Date();
+    const correct = grade.score >= 60 ? 1 : 0;
+    await this.q(
+      `INSERT INTO qbank_open (user_id, track, qid, answer_text, score, result, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE answer_text = VALUES(answer_text), score = VALUES(score),
+         result = VALUES(result), updated_at = VALUES(updated_at)`,
+      [uid, track, qid, text, grade.score, JSON.stringify(grade), now]
+    );
+    // 主观题不进错题本（wrong_active = 0）；60 分及以上记作「做对」，计入刷题榜
+    await this.q(
+      `INSERT INTO qbank_attempt (user_id, track, qid, paper, module, qtype, point, first_choice, first_correct,
+         last_choice, last_correct, attempts, wrong_active, first_day, first_at, last_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, 'OPEN', ?, 1, 0, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE last_correct = VALUES(last_correct), attempts = attempts + 1, last_at = VALUES(last_at)`,
+      [uid, track, qid, paperOf(qid), q.module, q.type, q.point, correct, correct, beijingDate(now), now, now]
+    );
+    await this.q(
+      'INSERT INTO qbank_log (user_id, track, qid, choice, correct, ms, is_new, member, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [uid, track, qid, 'OPEN', correct, 0, prev ? 0 : 1, member ? 1 : 0, 'open']
+    ).catch(() => undefined);
+    return {
+      allowed: true,
+      grade,
+      reference: q.reference || null,
+      aiAnswer,
+      quota,
     };
   }
 

@@ -11,6 +11,8 @@
 export const QBANK_TRACKS = ['soe', 'civil'] as const;
 export type QbankTrack = (typeof QBANK_TRACKS)[number];
 export const QBANK_DAILY_FREE = 10;
+/** 非会员每天主观题 AI 打分次数（模型有成本；会员不限） */
+export const QBANK_FREE_GRADES = 1;
 /** 一次最多取多少道题（随机练习 / 整卷） */
 export const QBANK_MAX_PICK = 200;
 
@@ -27,7 +29,16 @@ export interface QbankQuestion {
   analysis: string;
   figs: string[];
   material: string | null;
+  /** 主观题（申论 / 议论文 / 公文 / 英语写作 / 翻译）：没有选项，作答后 AI 打分，见 qbankOpen.ts */
+  kind?: 'choice' | 'open';
+  genre?: string;
+  /** 字数要求，题干没写为 null */
+  limit?: number | null;
+  /** 标准答案或范文（带出处）；找不到为 null，打分时按通用维度并生成 AI 推荐答案 */
+  reference?: { text: string; source: string } | null;
 }
+
+export const isOpen = (q: Pick<QbankQuestion, 'kind'>) => q.kind === 'open';
 
 export interface QbankPaper {
   slug: string;
@@ -69,8 +80,12 @@ export function isCorrect(q: Pick<QbankQuestion, 'answer'>, choice: string) {
 
 /** 列表里下发的形状：没有答案和解析 */
 export function publicQuestion(q: QbankQuestion) {
-  const { answer, analysis, ...rest } = q;
-  return { ...rest, multi: normChoice(answer).length > 1 };
+  const { answer, analysis, reference, ...rest } = q;
+  return {
+    ...rest,
+    kind: isOpen(q) ? ('open' as const) : ('choice' as const),
+    multi: !isOpen(q) && normChoice(answer).length > 1,
+  };
 }
 
 export interface AnswerQuotaDecision {
@@ -188,7 +203,7 @@ export function validPaper(p: any): p is QbankPaper {
       typeof q.stem === 'string' &&
       q.options &&
       typeof q.options === 'object' &&
-      CHOICE_RE.test(q.answer || '') &&
-      typeof q.analysis === 'string'
+      (q.kind === 'open' || CHOICE_RE.test(q.answer || '')) &&
+      typeof (q.analysis ?? '') === 'string'
   );
 }
