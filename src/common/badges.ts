@@ -19,6 +19,7 @@ export type BadgeMetric =
   | 'modulesRead'
   | 'longestStreak'
   | 'algoSolved'
+  | 'qbankCorrect'
   | 'hardSolved'
   | 'quizzes'
   | 'quizPerfect'
@@ -63,6 +64,7 @@ export const BADGE_SERIES: BadgeSeries[] = [
   { id: 'reader', name: '读文章', desc: '读过的文章越来越多' },
   { id: 'streak', name: '连续学习', desc: '连续学习不断档' },
   { id: 'solver', name: '刷算法题', desc: '算法题一道道通过' },
+  { id: 'qbank', name: '刷笔试题', desc: '央国企、考公笔试题一道道做对' },
   { id: 'interview', name: '读面经', desc: '把面经读透' },
   { id: 'quiz', name: '练一练', desc: '练一练检验自己' },
   { id: 'mastery', name: '掌握知识点', desc: '真正掌握的知识点' },
@@ -259,6 +261,48 @@ export const BADGES: BadgeDef[] = [
     'hardSolved',
     1,
     'rare'
+  ),
+
+  // 2026-12-09 owner：央国企 / 考公刷题对齐平台徽章；按「最近一次答对」的题数算
+  T(
+    'qbank-1',
+    'qbank',
+    'bronze',
+    '笔试新兵',
+    '做对 10 道笔试题',
+    'qbankCorrect',
+    10,
+    'common'
+  ),
+  T(
+    'qbank-2',
+    'qbank',
+    'silver',
+    '笔试熟手',
+    '做对 100 道笔试题',
+    'qbankCorrect',
+    100,
+    'rare'
+  ),
+  T(
+    'qbank-3',
+    'qbank',
+    'gold',
+    '笔试高手',
+    '做对 500 道笔试题',
+    'qbankCorrect',
+    500,
+    'epic'
+  ),
+  T(
+    'qbank-4',
+    'qbank',
+    'diamond',
+    '笔试王者',
+    '做对 1500 道笔试题',
+    'qbankCorrect',
+    1500,
+    'legendary'
   ),
 
   T(
@@ -540,6 +584,7 @@ export const EMPTY_METRICS: BadgeMetrics = {
   modulesRead: 0,
   longestStreak: 0,
   algoSolved: 0,
+  qbankCorrect: 0,
   hardSolved: 0,
   quizzes: 0,
   quizPerfect: 0,
