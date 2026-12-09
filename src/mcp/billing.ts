@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { NoticeStore } from '../service/notice/store';
 import { QueryFn, Product } from './store';
 import { SITES, rechargeLink } from './sites';
-import { AnnounceInput, runAnnouncement } from './announce';
+import { AnnounceInput, deferLapsed, runAnnouncement } from './announce';
 
 /**
  * Journey 点计费：账户余额、会员档位、按次扣点、订单。
@@ -1148,6 +1148,10 @@ export class BillingStore {
   /** 全站公告群发（见 ./announce.ts） */
   announce(input: AnnounceInput) {
     return runAnnouncement(this.q, input);
+  }
+
+  deferLapsed(opts: { key: string; title?: string; body?: string; dryRun?: boolean }) {
+    return deferLapsed(this.q, opts);
   }
 
   async addNotice(

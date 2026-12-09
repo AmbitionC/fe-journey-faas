@@ -10,7 +10,10 @@ import { NoticeStore } from '../service/notice/store';
  * - 所有注册用户（user.phoneNumber）都收一条；会员收的是「会员版」文案，非会员收「普通版」。
  * - 「会员」= 会员到期日在 memberSince 之后（当前有效，或在受影响期间内到期的），
  *   member_entitlement（含试用、邀请、购买、赠送）与 Skill 会员（mcp_account）两边都算。
- * - 补偿写 member_entitlement（source=compensation），从当前到期日（两边取较晚者，已过期则从现在）顺延。
+ * - 补偿写 member_entitlement（source=compensation），从当前到期日（两边取较晚者）顺延。
+ *   发放时已经过期的人不从现在算（人没回来天数就白白过期了，owner 2026-12-09）：
+ *   写一条待生效（source=compensation_pending），等他下次登录 / 打开铃铛时由
+ *   EntitlementService.activatePending 从那天起算。这批人收 pendingTitle/pendingBody 文案。
  * - 幂等：同一个 key 重跑不会重复发消息、不会重复送天数（中途超时可以直接再调一次）。
  * - dryRun 只返回人数，不写任何东西。
  */
@@ -27,6 +30,9 @@ export interface AnnounceInput {
   memberTitle?: string;
   memberBody?: string;
   memberLink?: string;
+  /** 已过期会员（补偿下次登录才生效）的文案；缺省用会员版 */
+  pendingTitle?: string;
+  pendingBody?: string;
   /** 会员补偿天数；0 = 不送 */
   grantDays?: number;
   /** 会员到期日在此之后才算会员（YYYY-MM-DD）；缺省 = 现在仍有效 */
@@ -39,6 +45,8 @@ export interface AnnounceResult {
   members: number;
   noticesSent: number;
   granted: number;
+  /** 其中已过期、等下次登录才生效的人数 */
+  deferred: number;
   skipped: number;
   dryRun: boolean;
 }
@@ -65,6 +73,8 @@ export function validateAnnounce(d: any): AnnounceInput | string {
     memberTitle: d.memberTitle ? String(d.memberTitle).trim().slice(0, 200) : undefined,
     memberBody: d.memberBody ? String(d.memberBody).trim().slice(0, 200) : undefined,
     memberLink: link(d.memberLink),
+    pendingTitle: d.pendingTitle ? String(d.pendingTitle).trim().slice(0, 200) : undefined,
+    pendingBody: d.pendingBody ? String(d.pendingBody).trim().slice(0, 200) : undefined,
     grantDays,
     memberSince: since,
     dryRun: d?.dryRun !== false && d?.dryRun !== 'false',
@@ -112,6 +122,7 @@ export async function runAnnouncement(
     members: members.length,
     noticesSent: 0,
     granted: 0,
+    deferred: 0,
     skipped: 0,
     dryRun: !!input.dryRun,
   };
@@ -124,14 +135,16 @@ export async function runAnnouncement(
     ])) as any[]).map(r => String(r.id))
   );
   const isMember = new Set(members);
+  const pending = new Set<string>();
 
   // 1) 会员补偿（先送天数再发消息：消息里说「已延长」时要已经延长了）
   if (input.grantDays && input.grantDays > 0) {
     const ref = `announce:${input.key}`;
     const done = new Set(
       ((await q(
-        "SELECT DISTINCT userId AS id FROM member_entitlement WHERE source = 'compensation' AND meta LIKE ?",
-        [`%"ref":"${ref}"%`]
+        // meta 在线上是 JSON 列（序列化后冒号后带空格），不能用 LIKE 匹配
+        "SELECT DISTINCT userId AS id FROM member_entitlement WHERE source LIKE 'compensation%' AND JSON_UNQUOTE(JSON_EXTRACT(meta, '$.ref')) = ?",
+        [ref]
       ).catch(() => [])) as any[]).map(r => String(r.id))
     );
     for (const userId of members) {
@@ -149,11 +162,21 @@ export async function runAnnouncement(
         const d = toDate(raw);
         if (d && d > base) base = d;
       }
-      const expireAt = new Date(base.getTime() + input.grantDays * DAY_MS);
-      await q(
-        'INSERT INTO member_entitlement (userId, source, startAt, expireAt, meta) VALUES (?, ?, ?, ?, ?)',
-        [userId, 'compensation', now, expireAt, JSON.stringify({ ref, days: input.grantDays })]
-      );
+      if (base === now) {
+        // 已过期：先记下，等他回来那天再生效（expireAt = 现在，不算有效会员）
+        await q(
+          'INSERT INTO member_entitlement (userId, source, startAt, expireAt, meta) VALUES (?, ?, ?, ?, ?)',
+          [userId, 'compensation_pending', now, now, JSON.stringify({ ref, days: input.grantDays })]
+        );
+        pending.add(userId);
+        result.deferred++;
+      } else {
+        const expireAt = new Date(base.getTime() + input.grantDays * DAY_MS);
+        await q(
+          'INSERT INTO member_entitlement (userId, source, startAt, expireAt, meta) VALUES (?, ?, ?, ?, ?)',
+          [userId, 'compensation', now, expireAt, JSON.stringify({ ref, days: input.grantDays })]
+        );
+      }
       result.granted++;
     }
   }
@@ -166,13 +189,18 @@ export async function runAnnouncement(
       continue;
     }
     const m = isMember.has(userId) && !!input.memberTitle;
+    const p = m && pending.has(userId);
     rows.push([
       userId,
       'system',
       m ? 'announce_member' : 'announce',
       groupKey,
-      m ? input.memberTitle : input.title,
-      m ? input.memberBody || input.body : input.body,
+      p ? input.pendingTitle || input.memberTitle : m ? input.memberTitle : input.title,
+      p
+        ? input.pendingBody || input.memberBody || input.body
+        : m
+        ? input.memberBody || input.body
+        : input.body,
       m ? input.memberLink || input.link || '' : input.link || '',
     ]);
   }
@@ -187,4 +215,40 @@ export async function runAnnouncement(
     result.noticesSent += chunk.length;
   }
   return result;
+}
+
+/**
+ * 把某次公告里「从发放当天算」的已过期会员补偿改成待生效（2026-12-09 第一次发 icp-2026-12 时还没有待生效逻辑）。
+ * 认法：这一行的 expireAt - startAt 恰好等于补偿天数（说明当时没有可顺延的到期日）且还没被重新激活过。
+ * 同时把这些人那条消息换成待生效文案。可重复调用。
+ */
+export async function deferLapsed(
+  q: QueryFn,
+  opts: { key: string; title?: string; body?: string; dryRun?: boolean }
+): Promise<{ users: string[]; changed: number }> {
+  const ref = `announce:${opts.key}`;
+  const rows = (await q(
+    `SELECT id, userId FROM member_entitlement
+     WHERE source = 'compensation' AND JSON_UNQUOTE(JSON_EXTRACT(meta, '$.ref')) = ?
+       AND JSON_EXTRACT(meta, '$.activatedAt') IS NULL
+       AND ABS(TIMESTAMPDIFF(SECOND, startAt, expireAt) - CAST(JSON_UNQUOTE(JSON_EXTRACT(meta, '$.days')) AS SIGNED) * 86400) < 120`,
+    [ref]
+  )) as any[];
+  const users = rows.map(r => String(r.userId));
+  if (opts.dryRun || !rows.length) return { users, changed: 0 };
+  for (const r of rows) {
+    await q(
+      "UPDATE member_entitlement SET source = 'compensation_pending', expireAt = startAt WHERE id = ? AND source = 'compensation'",
+      [r.id]
+    );
+  }
+  if (opts.title || opts.body) {
+    for (const u of users) {
+      await q(
+        'UPDATE user_notice SET text = IF(? = \'\', text, ?), excerpt = IF(? = \'\', excerpt, ?) WHERE user_id = ? AND group_key = ?',
+        [opts.title || '', opts.title || '', opts.body || '', opts.body || '', u, ref]
+      );
+    }
+  }
+  return { users, changed: rows.length };
 }

@@ -71,6 +71,7 @@ export class NoticeService {
 
   async unread(userId: string) {
     await this.migrateTreehole(userId);
+    await this.entitlementService.activatePending(userId);
     await this.ensureDerived(userId);
     return this.store.unread(userId);
   }

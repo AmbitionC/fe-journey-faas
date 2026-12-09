@@ -1045,6 +1045,23 @@ export async function handleBillingAdmin(
     console.log('[announce]', input.key, await actor(), JSON.stringify(res));
     return { status: 200, body: { success: true, data: res } };
   }
+  // 把某次公告里已过期会员的补偿改成「下次登录起算」（见 announce.ts deferLapsed）
+  if (path === '/mcp/admin/announce/defer-lapsed' && method === 'POST') {
+    const key = String(data.key || '').trim();
+    if (!/^[a-z0-9-]{3,40}$/.test(key))
+      return { status: 400, body: { success: false, message: '需要 key' } };
+    const res = await rt.billing.deferLapsed({
+      key,
+      title: data.title ? String(data.title).slice(0, 200) : undefined,
+      body: data.body ? String(data.body).slice(0, 200) : undefined,
+      dryRun: data.dryRun !== false,
+    });
+    console.log('[announce] defer-lapsed', key, await actor(), res.changed);
+    return {
+      status: 200,
+      body: { success: true, data: { count: res.users.length, changed: res.changed } },
+    };
+  }
   if (path === '/mcp/admin/points/grant' && method === 'POST') {
     const userId = String(data.userId || '').trim();
     const points = Math.trunc(Number(data.points));
