@@ -74,7 +74,7 @@ async function post(r: any, path: string, body: any) {
 }
 
 describe('支付宝暂停、微信扫码临时收款（2026-12-01）', () => {
-  before(() => PAY_ENV.forEach(k => delete process.env[k]));
+  before(() => PAY_ENV.forEach(k => (process.env[k] = '1')));
   after(() => PAY_ENV.forEach(k => (process.env[k] = '0')));
 
   it('价目只给微信，带支付宝暂停说明；年卡不再缺货', () => {

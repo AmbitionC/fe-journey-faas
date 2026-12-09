@@ -43,18 +43,21 @@ import { isProduct, payReturnUrl, siteOf } from './sites';
  * 2026-12-01 owner：支付宝收款额度被调为 0（网站未备案，30 天试用到期），临时方案——
  *   支付宝置灰（alipayPaused()，环境变量 ALIPAY_PAUSED=0 可关，对用户说「购买人数较多、额度不足」），微信收款码重开；
  *   用户扫码后前端等 30 秒才能点「我已支付」，点了即发放（wechatTrustReport()，WECHAT_TRUST_REPORT=0 可关，不做到账校验），
- *   handled_by 记 `wechat:self_report`，事后可在后台按此对账。备案恢复额度后两个开关改回即可。
+ *   handled_by 记 `wechat:self_report`，事后可在后台按此对账。
+ * 2026-12-09 备案通过、支付宝额度恢复后改回默认：支付宝正常收款，微信收款码关、不自报即发。
+ *   三个开关都改成「显式设 =1 才打开」，再出事时在函数环境变量里设 ALIPAY_PAUSED=1、WECHAT_QR_ENABLED=1、
+ *   WECHAT_TRUST_REPORT=1 即可切回临时方案，不用发版。
  * 两条路都只调 fulfill（幂等），handled_by 记 `alipay:<支付宝交易号>` 或管理员标识，后台据此区分渠道。
  */
 
 // 收款码放在 Invest 站：agent-journey.cn 备案期间暂停解析
 const PAY_QR = 'https://invest-journey.cn/payment.png';
 /** 微信收款码（2026-11-04 关、12-01 临时重开）；环境变量 WECHAT_QR_ENABLED=0 可关。 */
-export const wechatQrEnabled = () => process.env.WECHAT_QR_ENABLED !== '0';
+export const wechatQrEnabled = () => process.env.WECHAT_QR_ENABLED === '1';
 /** 用户点「我已支付」即发放（不等人工核对）。只在支付宝不可用的临时期打开。 */
-export const wechatTrustReport = () => process.env.WECHAT_TRUST_REPORT !== '0';
+export const wechatTrustReport = () => process.env.WECHAT_TRUST_REPORT === '1';
 /** 支付宝暂停收款（额度被调为 0）；置灰并给出下面的说明。 */
-export const alipayPaused = () => process.env.ALIPAY_PAUSED !== '0';
+export const alipayPaused = () => process.env.ALIPAY_PAUSED === '1';
 export const ALIPAY_PAUSED_NOTICE =
   '当前购买人数较多，支付宝通道暂不可用，请使用微信支付';
 /** 展示收款码后至少过这么久，「我已完成支付」才会确认到账（后台计时，前端不显示倒计时）。 */
