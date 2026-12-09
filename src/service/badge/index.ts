@@ -311,6 +311,8 @@ export class BadgeService {
       invites,
       member,
       rank,
+      qbank,
+      qbankDays,
     ] = await Promise.all([
       this.safe(
         () =>
@@ -396,6 +398,23 @@ export class BadgeService {
       ),
       this.membership(uid),
       this.bestRank(uid),
+      // 央国企 / 考公刷题（service/qbank 自建表；表还没建时按 0 算）
+      this.safe(
+        () =>
+          this.q(
+            'SELECT SUM(last_correct) c FROM qbank_attempt WHERE user_id = ?',
+            [uid]
+          ),
+        []
+      ),
+      this.safe(
+        () =>
+          this.q(
+            "SELECT DISTINCT DATE_FORMAT(CONVERT_TZ(created_at, '+00:00', '+08:00'), '%Y-%m-%d') d FROM qbank_log WHERE user_id = ?",
+            [uid]
+          ),
+        []
+      ),
     ]);
     const practice = await Promise.all(
       PRACTICE_MODULES.map(mod => this.practiceStats(mod, uid))
@@ -423,6 +442,9 @@ export class BadgeService {
     }
     m.algoSolved = solved.size;
     m.hardSolved = hard.size;
+    m.qbankCorrect = Number(qbank?.[0]?.c) || 0;
+    for (const r of qbankDays)
+      if (r.d) activeDays.add(String(r.d).slice(0, 10));
 
     m.quizzes = quizzes.length;
     m.quizPerfect = quizzes.filter(
