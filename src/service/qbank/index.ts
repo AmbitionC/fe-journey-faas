@@ -600,7 +600,7 @@ export class QbankService {
       ? ` AND user_id NOT IN (${excl.map(() => '?').join(',')})`
       : '';
     const daily = await this.q(
-      `SELECT DATE(CONVERT_TZ(created_at, '+00:00', '+08:00')) day, track, COUNT(*) answers,
+      `SELECT DATE_FORMAT(CONVERT_TZ(created_at, '+00:00', '+08:00'), '%Y-%m-%d') day, track, COUNT(*) answers,
          COUNT(DISTINCT user_id) users, SUM(correct) correct, SUM(member) memberAnswers
        FROM qbank_log WHERE created_at >= ?${notIn} GROUP BY day, track ORDER BY day`,
       [since, ...excl]
