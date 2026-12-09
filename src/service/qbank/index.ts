@@ -38,6 +38,8 @@ const GH_API_BASE =
   process.env.GITHUB_API_BASE ||
   'https://api.github.com/repos/Chen-Hao-190408/front-end-journey';
 const GH_TOKEN = process.env.GITHUB_TOKEN || '';
+/** 读哪个分支（默认仓库默认分支；本地联调可设成功能分支） */
+const QBANK_REF = process.env.QBANK_REF || '';
 /** 发布文件在 Redis 里的副本多久向 GitHub 刷新一次；GitHub 抖动时继续用旧副本 */
 const REFRESH_MS = 15 * 60 * 1000;
 const MEM_MS = 5 * 60 * 1000;
@@ -129,13 +131,18 @@ export class QbankService {
   // ---------------- 题目数据 ----------------
 
   private async ghRaw(path: string): Promise<string> {
-    const res = await fetch(`${GH_API_BASE}/contents/${encodeURI(path)}`, {
-      headers: {
-        Accept: 'application/vnd.github.raw',
-        ...(GH_TOKEN ? { Authorization: `token ${GH_TOKEN}` } : {}),
-      },
-      timeout: 8000,
-    } as any);
+    const res = await fetch(
+      `${GH_API_BASE}/contents/${encodeURI(path)}${
+        QBANK_REF ? `?ref=${encodeURIComponent(QBANK_REF)}` : ''
+      }`,
+      {
+        headers: {
+          Accept: 'application/vnd.github.raw',
+          ...(GH_TOKEN ? { Authorization: `token ${GH_TOKEN}` } : {}),
+        },
+        timeout: 8000,
+      } as any
+    );
     if (!res.ok) throw new Error(`GitHub ${path} → ${res.status}`);
     return res.text();
   }
@@ -318,7 +325,15 @@ export class QbankService {
     }
     if (mode === 'random' || mode === 'new') qs = groupShuffle(qs, seed);
     const total = qs.length;
-    qs = qs.slice(0, Math.min(Math.max(limit || 20, 1), QBANK_MAX_PICK));
+    let end = Math.min(Math.max(limit || 20, 1), QBANK_MAX_PICK, qs.length);
+    // 资料题一组不拆开：截断点落在一组资料中间时，把这组剩下的题带上
+    while (
+      end < qs.length &&
+      qs[end].material &&
+      qs[end].material === qs[end - 1].material
+    )
+      end++;
+    qs = qs.slice(0, end);
     const usedMats = new Set(
       qs.map(q => q.material).filter(Boolean) as string[]
     );
