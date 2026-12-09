@@ -138,6 +138,29 @@ export class QbankHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description:
+      '题库主观题交卷：AI 按标准答案或通用阅卷维度打分，附标准答案 / AI 推荐答案；非会员每天打分 1 次',
+    functionName: 'qbankGrade',
+    name: 'qbankGrade',
+    path: '/qbank/grade',
+    method: 'post',
+  })
+  @NoAuth()
+  async grade(@Body(ALL) body: { track?: string; id?: string; text?: string }) {
+    const uid = await this.uid();
+    if (!uid) throw R.unauthorizedError('登录后才能作答');
+    const id = str(body?.id, QID_RE);
+    if (!id || typeof body?.text !== 'string') throw R.validateError('参数不对');
+    const data = await this.qbankService.gradeOpen(
+      uid,
+      this.track(body?.track),
+      id,
+      body.text.slice(0, 20000)
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '题库错题本：移出一道错题',
     functionName: 'qbankWrongRemove',
     name: 'qbankWrongRemove',
