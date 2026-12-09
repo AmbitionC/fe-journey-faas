@@ -193,6 +193,47 @@ export class EntitlementService {
     );
   }
 
+  /**
+   * 待生效的补偿（source=compensation_pending，mcp/announce.ts 写入）：发放时已经不是会员的人，
+   * 天数从他「回来那天」才开始算（2026-12-09 owner：否则人没回来，送的天数就白白过期了）。
+   * 用户每次打开铃铛 / 查权益时调用；有待生效的就转成正式补偿，从当前到期日（已过期则从现在）顺延。
+   * 返回本次生效的天数。
+   */
+  async activatePending(userId: string): Promise<number> {
+    if (!userId || userId.startsWith('guest:')) return 0;
+    try {
+      const rows = await this.entModel.find({
+        where: { userId, source: 'compensation_pending' },
+      });
+      if (!rows.length) return 0;
+      let total = 0;
+      for (const row of rows) {
+        const meta: any = row.meta || {};
+        const days = Math.max(0, Math.min(31, Math.trunc(Number(meta.days) || 0)));
+        // 先占住这一行（并发的两个请求只有一个能改成功），再算到期日
+        const claimed = await this.entModel.update(
+          { id: (row as any).id, source: 'compensation_pending' } as any,
+          { source: 'compensation_activating' } as any
+        );
+        if (!claimed?.affected) continue;
+        const active = await this.currentExpiry(userId);
+        const now = new Date();
+        const base = active && active > now ? active : now;
+        await this.entModel.update({ id: (row as any).id } as any, {
+          source: 'compensation',
+          startAt: now,
+          expireAt: new Date(base.getTime() + days * 86400000),
+          meta: { ...meta, activatedAt: now.toISOString() },
+        } as any);
+        total += days;
+      }
+      return total;
+    } catch (e) {
+      console.warn('[entitlement] activatePending failed', (e as any)?.message);
+      return 0;
+    }
+  }
+
   /** 管理员/脚本赠送（限免退出过渡期 legacy_free 也走这里，传 source）。 */
   async grant(userId: string, days: number, source = 'admin_grant', meta?: any): Promise<void> {
     if (!userId || days <= 0) return;
@@ -253,6 +294,7 @@ export class EntitlementService {
 
   /** 权益概要（GET /user/entitlements 用）。 */
   async getEntitlements(userId: string): Promise<any> {
+    await this.activatePending(userId);
     const member = await this.isMember(userId);
     const expiry = await this.currentExpiry(userId);
     return {

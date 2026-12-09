@@ -71,6 +71,12 @@ export class NoticeService {
 
   async unread(userId: string) {
     await this.migrateTreehole(userId);
+    // 待生效的会员补偿：用户回来时从今天起算（失败不影响铃铛）
+    try {
+      await this.entitlementService.activatePending?.(userId);
+    } catch {
+      /* ignore */
+    }
     await this.ensureDerived(userId);
     return this.store.unread(userId);
   }

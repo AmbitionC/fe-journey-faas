@@ -1,5 +1,6 @@
 import * as assert from 'assert';
-import { runAnnouncement, validateAnnounce } from '../src/mcp/announce';
+import { deferLapsed, runAnnouncement, validateAnnounce } from '../src/mcp/announce';
+import { EntitlementService } from '../src/service/entitlement';
 import { toView } from '../src/service/notice/store';
 
 describe('全站公告：参数校验', () => {
@@ -56,7 +57,7 @@ describe('全站公告（真 MySQL）', function () {
     };
     await q('CREATE TABLE `user` (id INT AUTO_INCREMENT PRIMARY KEY, phoneNumber VARCHAR(32))');
     await q(
-      'CREATE TABLE member_entitlement (id INT AUTO_INCREMENT PRIMARY KEY, userId VARCHAR(64), source VARCHAR(32), startAt DATETIME, expireAt DATETIME, meta TEXT)'
+      'CREATE TABLE member_entitlement (id INT AUTO_INCREMENT PRIMARY KEY, userId VARCHAR(64), source VARCHAR(32), startAt DATETIME, expireAt DATETIME, meta JSON)'
     );
     await q(
       'CREATE TABLE mcp_account (user_id VARCHAR(64) PRIMARY KEY, tier VARCHAR(16), tier_expire_at DATETIME NULL)'
@@ -96,6 +97,8 @@ describe('全站公告（真 MySQL）', function () {
     memberTitle: '会员版',
     memberBody: '原因说明 + 已延长 7 天',
     memberLink: '/membership',
+    pendingTitle: '待生效版',
+    pendingBody: '下次登录起算 7 天',
     grantDays: 7,
     memberSince: '2026-12-01',
   };
@@ -110,7 +113,7 @@ describe('全站公告（真 MySQL）', function () {
   it('全员一条；会员（含停用期间到期的）发会员版并顺延 7 天，老会员不算', async () => {
     const before = await q('SELECT MAX(expireAt) AS e FROM member_entitlement WHERE userId = ?', [ACTIVE]);
     const r = await runAnnouncement(q, { ...input, dryRun: false });
-    assert.deepStrictEqual([r.noticesSent, r.granted], [5, 3]);
+    assert.deepStrictEqual([r.noticesSent, r.granted, r.deferred], [5, 3, 1]);
     const kinds = await q('SELECT user_id, kind, text FROM user_notice ORDER BY user_id');
     const byUser = Object.fromEntries(kinds.map((k: any) => [k.user_id, k.kind]));
     assert.strictEqual(byUser[ACTIVE], 'announce_member');
@@ -131,18 +134,102 @@ describe('全站公告（真 MySQL）', function () {
       [SKILL]
     );
     assert.ok(Number(sk[0].d) >= 26 && Number(sk[0].d) <= 27);
-    // 已过期的从现在起 7 天
+    // 已过期的不从现在算：记一条待生效（不算有效会员），收待生效文案
     const lp = await q(
-      "SELECT DATEDIFF(expireAt, NOW()) AS d FROM member_entitlement WHERE userId = ? AND source = 'compensation'",
+      "SELECT source, expireAt = startAt AS same FROM member_entitlement WHERE userId = ? AND source LIKE 'compensation%'",
       [LAPSED]
     );
-    assert.ok(Number(lp[0].d) >= 6 && Number(lp[0].d) <= 7);
+    assert.deepStrictEqual([lp[0].source, Number(lp[0].same)], ['compensation_pending', 1]);
+    const ln = await q('SELECT text FROM user_notice WHERE user_id = ?', [LAPSED]);
+    assert.strictEqual(ln[0].text, '待生效版');
   });
 
   it('同一个 key 重跑：不重复发消息，不重复送天数', async () => {
     const r = await runAnnouncement(q, { ...input, dryRun: false });
     assert.deepStrictEqual([r.noticesSent, r.granted, r.skipped], [0, 0, 5]);
-    const c = await q("SELECT COUNT(*) AS c FROM member_entitlement WHERE source = 'compensation'");
+    const c = await q("SELECT COUNT(*) AS c FROM member_entitlement WHERE source LIKE 'compensation%'");
     assert.strictEqual(Number(c[0].c), 3);
+  });
+
+  it('补救旧数据：当天起算的过期会员补偿改成待生效，并换掉消息文案；有效会员不动', async () => {
+    const K = 'announce:old-key';
+    const U = '13800000016';
+    await q('INSERT INTO `user` (phoneNumber) VALUES (?)', [U]);
+    await q(
+      "INSERT INTO member_entitlement (userId, source, startAt, expireAt, meta) VALUES (?, 'compensation', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), ?)",
+      [U, JSON.stringify({ ref: K, days: 7 })]
+    );
+    // 有效会员那条是从原到期日顺延的，区间比 7 天长
+    await q(
+      "INSERT INTO member_entitlement (userId, source, startAt, expireAt, meta) VALUES (?, 'compensation', NOW(), DATE_ADD(NOW(), INTERVAL 17 DAY), ?)",
+      [ACTIVE, JSON.stringify({ ref: K, days: 7 })]
+    );
+    await q(
+      "INSERT INTO user_notice (user_id, category, kind, group_key, text, excerpt) VALUES (?, 'system', 'announce_member', ?, '旧标题', '旧正文')",
+      [U, K]
+    );
+    const dry = await deferLapsed(q, { key: 'old-key', dryRun: true });
+    assert.deepStrictEqual([dry.users, dry.changed], [[U], 0]);
+    const r = await deferLapsed(q, { key: 'old-key', title: '新标题', body: '新正文' });
+    assert.strictEqual(r.changed, 1);
+    const rows = await q(
+      "SELECT userId, source FROM member_entitlement WHERE JSON_UNQUOTE(JSON_EXTRACT(meta, '$.ref')) = ? ORDER BY userId",
+      [K]
+    );
+    assert.deepStrictEqual(
+      rows.map((x: any) => [x.userId, x.source]),
+      [
+        [ACTIVE, 'compensation'],
+        [U, 'compensation_pending'],
+      ]
+    );
+    const n = await q('SELECT text, excerpt FROM user_notice WHERE user_id = ? AND group_key = ?', [U, K]);
+    assert.deepStrictEqual([n[0].text, n[0].excerpt], ['新标题', '新正文']);
+  });
+});
+
+describe('待生效补偿：回来那天才开始算', () => {
+  function fakeService(rows: any[], expiry: Date | null) {
+    const svc = new EntitlementService() as any;
+    svc.entModel = {
+      find: async ({ where }: any) =>
+        rows.filter(r => r.userId === where.userId && r.source === where.source),
+      update: async (crit: any, patch: any) => {
+        const hit = rows.filter(
+          r => r.id === crit.id && (!crit.source || r.source === crit.source)
+        );
+        hit.forEach(r => Object.assign(r, patch));
+        return { affected: hit.length };
+      },
+    };
+    svc.currentExpiry = async () => expiry;
+    return svc as EntitlementService;
+  }
+
+  it('已过期：从现在起 7 天，只生效一次', async () => {
+    const rows = [
+      { id: 1, userId: 'u', source: 'compensation_pending', meta: { ref: 'r', days: 7 } },
+    ];
+    const svc = fakeService(rows, null);
+    assert.strictEqual(await svc.activatePending('u'), 7);
+    assert.strictEqual(rows[0].source, 'compensation');
+    const left = ((rows[0] as any).expireAt.getTime() - Date.now()) / 86400000;
+    assert.ok(left > 6.9 && left <= 7);
+    assert.strictEqual(await svc.activatePending('u'), 0);
+  });
+
+  it('回来时已经续费了：接在新的到期日后面', async () => {
+    const rows = [
+      { id: 2, userId: 'v', source: 'compensation_pending', meta: { ref: 'r', days: 7 } },
+    ];
+    const later = new Date(Date.now() + 30 * 86400000);
+    const svc = fakeService(rows, later);
+    await svc.activatePending('v');
+    assert.strictEqual((rows[0] as any).expireAt.getTime(), later.getTime() + 7 * 86400000);
+  });
+
+  it('游客不查', async () => {
+    const svc = fakeService([], null);
+    assert.strictEqual(await svc.activatePending('guest:1.2.3.4'), 0);
   });
 });
