@@ -8,7 +8,7 @@ import { EVENT_PROP_BREAKDOWN, propValueLabel } from '../src/service/growth';
 describe('eventBreakdown 属性拆分', () => {
   it('白名单覆盖白屏原因、提示卡类型与 Skill 入口位置', () => {
     const keys = EVENT_PROP_BREAKDOWN.map(([e, p]) => `${e}.${p}`);
-    for (const k of ['chunk_reload.kind', 'app_error_card.chunk', 'home_cta_click.placement', 'skill_entry_click.placement']) {
+    for (const k of ['chunk_reload.kind', 'app_error_card.chunk', 'app_error_card.sig', 'home_cta_click.placement', 'skill_entry_click.placement']) {
       assert.ok(keys.includes(k), k);
     }
   });
