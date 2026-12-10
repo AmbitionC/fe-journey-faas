@@ -719,7 +719,7 @@ describe('MCP HTTP 适配', () => {
       const pass = agent.find((x: any) => x.sku === 'member_pass');
       assert.deepStrictEqual(
         [pass.price, pass.listPrice, pass.months, pass.tier, pass.soldOut, pass.purchasable],
-        [49, 98, 6, 'member', false, true]
+        [49.9, 98, 6, 'member', false, true]
       );
       assert.strictEqual(agent.filter((x: any) => x.kind === 'plan')[0].sku, 'member_month');
       for (const q of ['?product=invest', '']) {
@@ -729,7 +729,7 @@ describe('MCP HTTP 适配', () => {
       }
     });
 
-    it('Invest 半年卡：价格与 Agent 半年通行证一致（原价 ¥98 / 优惠 ¥49 可买），只在 Invest 摆出来卖；Invest 不再卖年卡；下单金额一致', async () => {
+    it('Invest 半年卡：原价 ¥98 / 优惠 ¥49 可买（Agent 通行证 12/10 起单独 ¥49.9），只在 Invest 摆出来卖；Invest 不再卖年卡；下单金额一致', async () => {
       const get = async (q: string) => {
         const rt = fakeRuntime({ now: NOV }).rt;
         rt.alipay = { ...fakeAlipayCfg, maxCents: 5000 };
@@ -740,7 +740,8 @@ describe('MCP HTTP 适配', () => {
       const pass = (await get('?product=agent')).find((x: any) => x.sku === 'member_pass');
       assert.deepStrictEqual(
         [half.price, half.listPrice, half.months, half.tier, half.points, half.soldOut, half.purchasable],
-        [pass.price, pass.listPrice, 6, 'member', pass.points, false, true]
+        // 12/10 起 Agent 通行证单独定价 ¥49.9，Invest 半年卡仍 ¥49
+        [49, pass.listPrice, 6, 'member', pass.points, false, true]
       );
       assert.strictEqual(half.name, '会员半年卡');
       assert.deepStrictEqual(
@@ -760,8 +761,8 @@ describe('MCP HTTP 适配', () => {
       const m = (d: any) => d.json.data.skus.find((x: any) => x.sku === 'member_month');
       assert.deepStrictEqual([m(ag).price, m(ag).listPrice], [19.9, 29]);
       assert.strictEqual(m(inv).price, 14.5);
-      // 通行证仍是阶段价
-      assert.strictEqual(ag.json.data.skus.find((x: any) => x.sku === 'member_pass').price, 49);
+      // 通行证 12/10 起单独定价 ¥49.9
+      assert.strictEqual(ag.json.data.skus.find((x: any) => x.sku === 'member_pass').price, 49.9);
       assert.strictEqual(phasePrice(findSku('member_month')!, 'full', 'agent'), 1990);
       assert.strictEqual(phasePrice(findSku('member_month')!, 'free', 'agent'), 0);
       assert.strictEqual(phasePrice(findSku('member_month')!, 'half'), 1450);
