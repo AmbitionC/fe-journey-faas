@@ -709,7 +709,7 @@ describe('MCP HTTP 适配', () => {
       }
     });
 
-    it('半年通行证：只在 Agent Journey 摆出来卖，半价 ¥49 在支付宝 ¥50 限额内可买；月卡照旧排第一', async () => {
+    it('半年通行证：只在 Agent Journey 摆出来卖，¥49.9 在支付宝 ¥50 限额内可买；月卡照旧排第一', async () => {
       const get = async (q: string) => {
         const rt = fakeRuntime({ now: NOV }).rt;
         rt.alipay = { ...fakeAlipayCfg, maxCents: 5000 };
@@ -729,7 +729,7 @@ describe('MCP HTTP 适配', () => {
       }
     });
 
-    it('Invest 半年卡：原价 ¥98 / 优惠 ¥49 可买（Agent 通行证 12/10 起单独 ¥49.9），只在 Invest 摆出来卖；Invest 不再卖年卡；下单金额一致', async () => {
+    it('Invest 半年卡：价格与 Agent 半年通行证一致（原价 ¥98 / 12/10 起 ¥49.9 可买），只在 Invest 摆出来卖；Invest 不再卖年卡；下单金额一致', async () => {
       const get = async (q: string) => {
         const rt = fakeRuntime({ now: NOV }).rt;
         rt.alipay = { ...fakeAlipayCfg, maxCents: 5000 };
@@ -740,8 +740,7 @@ describe('MCP HTTP 适配', () => {
       const pass = (await get('?product=agent')).find((x: any) => x.sku === 'member_pass');
       assert.deepStrictEqual(
         [half.price, half.listPrice, half.months, half.tier, half.points, half.soldOut, half.purchasable],
-        // 12/10 起 Agent 通行证单独定价 ¥49.9，Invest 半年卡仍 ¥49
-        [49, pass.listPrice, 6, 'member', pass.points, false, true]
+        [pass.price, pass.listPrice, 6, 'member', pass.points, false, true]
       );
       assert.strictEqual(half.name, '会员半年卡');
       assert.deepStrictEqual(
@@ -751,8 +750,8 @@ describe('MCP HTTP 适配', () => {
       for (const q of ['?product=agent', '']) {
         assert.ok(!(await get(q)).some((x: any) => x.sku === 'member_half'), q);
       }
-      assert.strictEqual(phasePrice(findSku('member_half')!, 'half', 'invest'), 4900);
-      assert.strictEqual(phasePrice(findSku('member_half')!, 'full', 'invest'), 9800);
+      assert.strictEqual(phasePrice(findSku('member_half')!, 'half', 'invest'), 4990);
+      assert.strictEqual(phasePrice(findSku('member_half')!, 'full', 'invest'), 4990);
     });
 
     it('Agent Journey 月卡单独定价 ¥19.9（原价 ¥29 照常展示），Invest 月卡不受影响；下单金额与展示一致', async () => {

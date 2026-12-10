@@ -124,7 +124,7 @@ export const SKUS: Sku[] = [
     months: 6,
     points: MEMBER_MONTHLY_POINTS,
     listCents: 9800,
-    // owner 2026-12-10：半年通行证改 ¥49.9（仍在支付宝单笔 ¥50 内）。Invest 半年卡不动。
+    // owner 2026-12-10：半年通行证改 ¥49.9（仍在支付宝单笔 ¥50 内），Invest 半年卡同步。
     productCents: { agent: 4990 },
     desc: `一次买 6 个月，覆盖一整个求职 / 备考季 · 每月 ${MEMBER_MONTHLY_POINTS} 点`,
     products: ['agent'],
@@ -139,6 +139,8 @@ export const SKUS: Sku[] = [
     months: 6,
     points: MEMBER_MONTHLY_POINTS,
     listCents: 9800,
+    // owner 2026-12-10：和 Agent 半年通行证同步改 ¥49.9
+    productCents: { invest: 4990 },
     desc: `一次买 6 个月 · 每月 ${MEMBER_MONTHLY_POINTS} 点`,
     products: ['invest'],
   },
