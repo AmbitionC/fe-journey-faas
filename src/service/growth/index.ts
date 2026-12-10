@@ -216,6 +216,8 @@ export const EVENT_PROP_BREAKDOWN: [string, string, [string, string]?][] = [
   ['app_error_card', 'kind'],
   // 只看渲染错误（不是分包失败）发生在哪个页面——那是改版代码的 bug，要能定位
   ['app_error_card', 'path', ['kind', 'render']],
+  // 渲染错误的报错签名（前端压成 ≤32 位短标识，2026-12-10）：只有路径时查不出是哪条报错
+  ['app_error_card', 'sig', ['kind', 'render']],
   ['home_cta_click', 'cta'],
   ['home_cta_click', 'placement'],
   ['skill_entry_click', 'placement'],
