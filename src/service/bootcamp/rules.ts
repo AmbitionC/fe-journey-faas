@@ -42,7 +42,7 @@ export type PlanKey = 'standard' | 'guarantee';
 export const OPTIONS = {
   plan: {
     standard: '参与版',
-    guarantee: '保障版（需审核）',
+    guarantee: '1 对 1 冲刺版（需审核）',
   },
   degree: {
     bachelor: '本科',
