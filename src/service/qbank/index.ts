@@ -170,7 +170,8 @@ export class QbankService {
           Accept: 'application/vnd.github.raw',
           ...(GH_TOKEN ? { Authorization: `token ${GH_TOKEN}` } : {}),
         },
-        timeout: 8000,
+        // 千题册一本 1MB 上下，杭州到 GitHub 8 秒常拉不完（pdtl 1.2MB 12/11 就因此没上线）
+        timeout: 30000,
       } as any
     );
     if (!res.ok) throw new Error(`GitHub ${path} → ${res.status}`);
