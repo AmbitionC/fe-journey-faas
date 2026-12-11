@@ -72,7 +72,7 @@ export class BootcampService {
     if (intentClosed(COHORT, this.now()))
       throw R.validateError('本期意向登记已截止，开营后会公布下一期安排');
     const r = cleanIntent(body);
-    if (!r.ok) throw R.validateError(r.error);
+    if (r.ok === false) throw R.validateError(r.error);
     const source = body?.source ? String(body.source).slice(0, 64) : null;
     const { created } = await this.store.upsert(
       COHORT.slug,
