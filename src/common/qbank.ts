@@ -64,11 +64,11 @@ export const isTrack = (v: unknown): v is QbankTrack =>
   typeof v === 'string' && (QBANK_TRACKS as readonly string[]).includes(v);
 
 export const SLUG_RE = /^[a-z0-9-]{2,40}$/;
-export const QID_RE = /^[a-z0-9-]{2,40}-\d{3}$/;
+export const QID_RE = /^[a-z0-9-]{2,40}-\d{3,4}$/;
 export const CHOICE_RE = /^[A-H]{1,8}$/;
 
-/** 题目 id → 卷子 slug（id 形如 csair-031） */
-export const paperOf = (qid: string): string => qid.replace(/-\d{3}$/, '');
+/** 题目 id → 卷子 slug（id 形如 csair-031；千题册按题型分段用四位，如 pdtl-1001） */
+export const paperOf = (qid: string): string => qid.replace(/-\d{3,4}$/, '');
 
 /** 多选答案按字母排序后比较 */
 export const normChoice = (c: string): string =>
