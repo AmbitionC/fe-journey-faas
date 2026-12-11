@@ -44,6 +44,7 @@ describe('qbank 纯逻辑', () => {
 
   it('题号 → 卷子、筛选', () => {
     assert.strictEqual(paperOf('ln-tobacco-012'), 'ln-tobacco');
+    assert.strictEqual(paperOf('pdtl-1001'), 'pdtl');
     assert.ok(matches(q('csair-001') as any, { paper: 'csair', point: '加强削弱' }));
     assert.ok(!matches(q('csair-001') as any, { module: '言语理解' }));
   });
