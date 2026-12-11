@@ -356,6 +356,20 @@ export class QbankService {
     }
     if (mode === 'random' || mode === 'new') qs = groupShuffle(qs, seed);
     const total = qs.length;
+    // 顺序刷一本大题册（千题册上千题）时，一次只取 200 题：从第一道没做过的题接着往下取，
+    // 否则做完前 200 题就再也翻不到后面。起点落在资料组中间时退回组首。
+    if (mode === 'order' && uid && qs.length > QBANK_MAX_PICK) {
+      let start = qs.findIndex(q => !mine.has(q.id));
+      if (start < 0) start = 0;
+      start = Math.min(start, qs.length - QBANK_MAX_PICK);
+      while (
+        start > 0 &&
+        qs[start].material &&
+        qs[start].material === qs[start - 1].material
+      )
+        start--;
+      qs = qs.slice(start);
+    }
     let end = Math.min(Math.max(limit || 20, 1), QBANK_MAX_PICK, qs.length);
     // 资料题一组不拆开：截断点落在一组资料中间时，把这组剩下的题带上
     while (
