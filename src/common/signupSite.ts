@@ -5,10 +5,20 @@
  * 注册请求是浏览器跨域发来的，Origin 头就是前端站点——据此判站点，前端零改动。
  * Origin 可被非浏览器客户端伪造，这里只用于统计，不用于任何权限判断。
  */
-export type SignupSite = 'invest' | 'agent' | 'preview' | 'local' | 'other';
+export type SignupSite =
+  | 'invest'
+  | 'agent'
+  | 'mp'
+  | 'preview'
+  | 'local'
+  | 'other';
+
+/** 小程序的请求不带 Origin；小程序注册（微信登录建号、绑定手机号时建号）统一按这个标记记来源。 */
+export const WX_MP_ORIGIN = 'wxmp://agent-journey';
 
 export function siteFromOrigin(origin?: string | null): SignupSite {
   if (!origin) return 'other';
+  if (origin === WX_MP_ORIGIN) return 'mp';
   let host = '';
   try {
     host = new URL(origin).hostname.toLowerCase();
