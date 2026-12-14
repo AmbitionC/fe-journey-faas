@@ -70,9 +70,12 @@ class Tool:
     parameters: dict[str, Any]  # JSON Schema
     run: Callable[..., Awaitable[str]]
     read_only: bool = False  # 决定能否并行、是否默认放行
+    untrusted: bool = False  # 返回的是外部写的内容（网页、MCP、工单），见 kernel/taint.py
+    outbound: bool = False  # 会把本机的内容发出去（组网派活），读过外部内容之后要人确认
 
 
 @dataclass
 class Event:
-    kind: Literal["text_delta", "tool_delta", "tool_start", "tool_end", "ask_permission", "done"]
+    kind: Literal["text_delta", "tool_delta", "tool_start", "tool_end", "ask_permission", "injected",
+                  "verify", "done"]
     data: dict[str, Any]

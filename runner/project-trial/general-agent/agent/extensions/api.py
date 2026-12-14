@@ -67,11 +67,12 @@ class ExtensionAPI:
             self.system_parts.append(text)
 
     def tool(self, fn: Callable | None = None, *, read_only: bool = False, name: str | None = None,
-             allow: bool = False):
+             allow: bool = False, untrusted: bool = False):
         """read_only 的工具默认放行、可以并行；会改东西的工具默认要用户确认。
-        allow=True 表示这个工具只动扩展自己的状态（比如登记一条结论），不用每次都问。"""
+        allow=True 表示这个工具只动扩展自己的状态（比如登记一条结论），不用每次都问。
+        untrusted=True 表示它返回外部写的内容（工单、网页、聊天记录），结果会打上不可信标记，见 kernel/taint.py。"""
         def register(f: Callable) -> Callable:
-            t = make_tool(read_only=read_only, name=name)(f)
+            t = make_tool(read_only=read_only, name=name, untrusted=untrusted)(f)
             self.tools.append(t)
             if allow:
                 self.rule(t.name, "*", "allow")
@@ -162,6 +163,11 @@ class ExtensionHost:
             if todo:
                 self.stop_nudges += 1
                 return f"[扩展 {name} 的收工检查没有通过]\n{todo}"
+        if self.file_hooks and hasattr(self.file_hooks, "stop"):
+            todo = await self.file_hooks.stop(final_text)
+            if todo:
+                self.stop_nudges += 1
+                return todo
         return None
 
 
