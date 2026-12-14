@@ -189,7 +189,12 @@ export class BootcampService {
         cohort: { slug: CONSULT.slug, name: CONSULT.name },
         options: CONSULT_OPTIONS,
         statuses: STATUSES,
-        ...(await this.store.stats(CONSULT.slug, this.exclude, CONSULT_OPTIONS)),
+        ...(await this.store.stats(
+          CONSULT.slug,
+          this.exclude,
+          CONSULT_OPTIONS,
+          'consult'
+        )),
       };
     return {
       cohort: COHORT,

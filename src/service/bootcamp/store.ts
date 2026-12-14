@@ -261,7 +261,9 @@ export class BootcampStore {
   async stats(
     cohort: string,
     exclude: string[] = [],
-    opts: Partial<Record<OptionGroup, Record<string, string>>> = OPTIONS
+    opts: Partial<Record<OptionGroup, Record<string, string>>> = OPTIONS,
+    /** 页面漏斗取哪一组埋点：冲刺营 bootcamp_*，一对一咨询 consult_* */
+    eventPrefix: 'bootcamp' | 'consult' = 'bootcamp'
   ) {
     const rows = (await this.list(cohort, exclude)).filter(r => !r.internal);
     const active = rows.filter(r => r.status !== 'withdrawn');
@@ -290,8 +292,8 @@ export class BootcampStore {
       }
       const ev = await this.q(
         `SELECT event, COUNT(*) pv, COUNT(DISTINCT userId) uv FROM event_log
-          WHERE event LIKE 'bootcamp\\_%'${ni} GROUP BY event`,
-        params
+          WHERE event LIKE ?${ni} GROUP BY event`,
+        [`${eventPrefix}\\_%`, ...params]
       );
       funnel = (ev || []).map((e: any) => ({
         event: String(e.event),
