@@ -11,7 +11,8 @@
               {"name": "只有整文件重写", "build": {"enabled_tools": ["read_file", "write_file", "..."]}}]}
 
 build 里能写的是装配函数认识的参数：window_tokens、max_turns、subagents、enabled_tools、
-extra_system、system_prompt、extensions（扩展文件路径，相对实验文件）。
+extra_system、system_prompt、extensions（扩展文件路径，相对实验文件）、verify（收工前独立自检）、
+budget_tokens、budget_seconds（预算熔断）、defend_injection、taint_allow（提示注入防御）。
 
 判读规则写死在代码里，不让人看着数字挑有利的说：
 - 一条任务在某个版本里时过时不过，算「不稳定」，不参与结论
@@ -27,10 +28,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from ..model import ModelClient, OpenAICompatModel
+from ..model import ModelClient
+from ..providers import make_model
 from .runner import Result, Task, run_suite, summarize
 
-BUILD_KEYS = {"window_tokens", "max_turns", "subagents", "enabled_tools", "extra_system", "system_prompt", "extensions"}
+BUILD_KEYS = {"window_tokens", "max_turns", "subagents", "enabled_tools", "extra_system", "system_prompt", "extensions",
+              "verify", "budget_tokens", "budget_seconds", "defend_injection", "taint_allow", "reflect",
+              "terminal", "code_intel", "workers"}
 
 
 @dataclass
@@ -38,6 +42,7 @@ class Variant:
     name: str
     note: str = ""
     build: dict = field(default_factory=dict)
+    model: str | None = None  # 「服务商:模型名」，换模型做对照；不写就用环境变量里的默认模型
 
 
 @dataclass
@@ -59,7 +64,7 @@ class Experiment:
                 raise ValueError(f"版本「{v['name']}」里有装配函数不认识的参数：{'、'.join(sorted(unknown))}")
             if "extensions" in build:
                 build["extensions"] = [str((path.parent / e).resolve()) for e in build["extensions"]]
-            variants.append(Variant(v["name"], v.get("note", ""), build))
+            variants.append(Variant(v["name"], v.get("note", ""), build, v.get("model")))
         names = [v.name for v in variants]
         baseline = raw.get("baseline", names[0])
         if len(set(names)) != len(names) or baseline not in names or len(names) < 2:
@@ -108,7 +113,9 @@ async def run_experiment(exp: Experiment, make_model: ModelFactory, out_dir: Pat
                          parallel: int = 2) -> dict:
     runs: dict[str, list[Result]] = {}
     for v in exp.variants:   # 版本之间顺序跑：并行会互相抢模型接口的限额，耗时就不可比了
-        runs[v.name] = await run_suite(exp.tasks, make_model(v), out_dir / "sessions" / v.name, repeat, parallel,
+        # 复盘实验要按顺序跑：后面的运行才看得到前面记下的教训
+        runs[v.name] = await run_suite(exp.tasks, make_model(v), out_dir / "sessions" / v.name, repeat,
+                                       1 if v.build.get("reflect") else parallel,
                                        build=v.build)
     report = {"name": exp.name, "question": exp.question, "baseline": exp.baseline, "repeat": repeat,
               "variants": {}}
@@ -156,7 +163,7 @@ def main() -> None:
     exp = Experiment.load(Path(args.experiment))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    report = asyncio.run(run_experiment(exp, lambda v: OpenAICompatModel(), out, args.repeat, args.parallel))
+    report = asyncio.run(run_experiment(exp, lambda v: make_model(v.model), out, args.repeat, args.parallel))
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     text = render(report)
     (out / "report.md").write_text(text, encoding="utf-8")

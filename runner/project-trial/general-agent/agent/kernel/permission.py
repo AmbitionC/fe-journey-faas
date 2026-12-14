@@ -9,6 +9,7 @@ from typing import Awaitable, Callable, Literal
 
 from ..tools.coding.workspace import PathError, Workspace
 from ..types import Tool, ToolCall
+from .taint import Taint
 
 Decision = Literal["allow", "deny", "ask"]
 
@@ -34,7 +35,10 @@ class Answer:
 
 Asker = Callable[[ToolCall, str], Awaitable[Answer]]
 
-KEY_ARG = {"run_command": "command", "read_file": "path", "write_file": "path", "edit_file": "path"}
+KEY_ARG = {"run_command": "command", "run_in_background": "command", "terminal": "command", "browser_open": "url",
+           "browser_screenshot": "path", "mesh_delegate": "peer",
+           "read_file": "path", "write_file": "path", "edit_file": "path"}
+COMMAND_TOOLS = ("run_command", "run_in_background", "terminal")  # 执行命令的工具，按命令逐段判定
 # 单个 & 是后台执行，也能把两条命令接在一起；>& 和 &> 里的 & 属于重定向，不拆
 _SPLIT = re.compile(r"&&|\|\||;|\||\n|(?<![>&])&(?![>&])")
 _REDIRECT = re.compile(r"(?:\d*|&)>>?\s*([^\s&|;<>]+)")
@@ -85,6 +89,7 @@ class PermissionGate:
         self.asker = asker
         self.headless = headless
         self.plan_mode = False  # 计划模式：只许读，任何会改东西的工具都拦下
+        self.taint = Taint()  # 读过外部内容之后收紧命令放行，见 taint.py
 
     # --- 规则匹配 -------------------------------------------------------
     def _match(self, tool: str, value: str, decision: str) -> bool:
@@ -100,7 +105,7 @@ class PermissionGate:
 
     def decide(self, tool: Tool, call: ToolCall) -> tuple[Decision, str]:
         value = str(call.arguments.get(KEY_ARG.get(call.name, ""), ""))
-        if call.name == "run_command":
+        if call.name in COMMAND_TOOLS:
             return self._decide_command(value)
         if call.name in ("read_file", "write_file", "edit_file"):
             try:
@@ -113,7 +118,12 @@ class PermissionGate:
         d = self._decide_value(call.name, value)
         if d == "deny":
             return "deny", "命中拒绝规则"
-        if d == "allow" or tool.read_only:
+        if tool.read_only:
+            return "allow", ""
+        if d == "allow":
+            # 外部服务的写操作（如 MCP 工具），读过不可信内容后也要确认
+            if (tool.untrusted or tool.outbound) and self.taint.tainted:
+                return "ask", self.taint.reason()
             return "allow", ""
         return "ask", ""
 
@@ -139,6 +149,8 @@ class PermissionGate:
             return "ask", "命令里有命令替换，无法静态判断会执行什么"
         # 任何一段需要确认，则整条需要确认
         if segments and all(self._match("run_command", seg, "allow") for seg in segments):
+            if self.taint.tainted and not self.taint.command_ok(segments):
+                return "ask", self.taint.reason()
             return "allow", ""
         return "ask", ""
 
@@ -155,7 +167,8 @@ class PermissionGate:
         if decision == "deny":
             return Verdict(False, f"这次操作被拒绝：{shown}\n原因：{reason}\n请不要重试同样的操作，换一种方式继续，或者向用户说明情况。")
         if self.headless or self.asker is None:
-            return Verdict(False, f"这次操作需要用户确认，但当前是无头模式，已视为拒绝：{shown}\n请换一种不需要确认的方式继续，或者说明无法完成的原因。")
+            why = f"\n需要确认的原因：{reason}" if reason else ""
+            return Verdict(False, f"这次操作需要用户确认，但当前是无头模式，已视为拒绝：{shown}{why}\n请换一种不需要确认的方式继续，或者说明无法完成的原因。")
         answer = await self.asker(call, reason)
         if answer.choice == "deny":
             note = f"\n用户说明：{answer.note}" if answer.note else ""
@@ -172,7 +185,7 @@ def _describe(call: ToolCall) -> str:
 
 def _rules_for(call: ToolCall) -> list[Rule]:
     """“以后同类不再问”：命令按每一段的命令名放行，文件按具体路径放行。"""
-    if call.name == "run_command":
+    if call.name in COMMAND_TOOLS:
         rules = []
         for seg in split_command(str(call.arguments.get("command", ""))):
             head = seg.split()[0]

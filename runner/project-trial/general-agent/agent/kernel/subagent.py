@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Callable
 
 from ..tools.registry import ToolRegistry, tool
@@ -22,8 +23,10 @@ AgentFactory = Callable[[ToolRegistry, str, int], Agent]
 
 class SubagentScheduler:
     def __init__(self, make_agent: AgentFactory, parent_registry: ToolRegistry,
-                 max_parallel: int = 3, max_depth: int = 1):
+                 max_parallel: int = 3, max_depth: int = 1, profiles: dict | None = None):
         self.make_agent = make_agent
+        # 有名字的子 Agent（例如 .claude/agents/*.md）：名字 → 有 prompt、tools 的对象
+        self.profiles = profiles or {}
         self.parent_registry = parent_registry
         self.max_depth = max_depth
         self._semaphore = asyncio.Semaphore(max_parallel)
@@ -38,12 +41,32 @@ class SubagentScheduler:
                 sub.register(t)
         return sub
 
-    async def spawn(self, task: str, parent_depth: int) -> str:
+    def _profile_registry(self, tools: list[str] | None) -> ToolRegistry:
+        """点名的子 Agent 只拿它声明过的工具，而且只限只读工具和执行命令：
+        几个子任务是并行跑的，都能改文件就会互相覆盖。执行命令照样过权限校验。"""
+        if tools is None:
+            return self._explore_registry()
+        sub = ToolRegistry(timeout=self.parent_registry.timeout)
+        for name in tools:
+            if name in self.parent_registry.names():
+                t = self.parent_registry.get(name)
+                if (t.read_only or name == "run_command") and name != "spawn_subagent":
+                    sub.register(t)
+        return sub
+
+    async def spawn(self, task: str, parent_depth: int, agent_name: str = "") -> str:
         if parent_depth >= self.max_depth:
             return "子任务不能再派发子任务。请直接完成这项工作。"
+        profile = self.profiles.get(agent_name) if agent_name else None
+        if agent_name and profile is None:
+            return f"没有名为 {agent_name} 的子 Agent。可用的有：{'、'.join(self.profiles) or '（无）'}；不填就是通用的只读子任务。"
         async with self._semaphore:
             self.spawned += 1
-            agent = self.make_agent(self._explore_registry(), SUBAGENT_PROMPT, parent_depth + 1)
+            if profile:
+                prompt = f"{profile.prompt}\n\n{SUBAGENT_PROMPT}"
+                agent = self.make_agent(self._profile_registry(profile.tools), prompt, parent_depth + 1)
+            else:
+                agent = self.make_agent(self._explore_registry(), SUBAGENT_PROMPT, parent_depth + 1)
             try:
                 outcome = await agent.run(task)
             except Exception as e:  # 一个子任务失败不能拖垮其他的
@@ -56,7 +79,7 @@ class SubagentScheduler:
         scheduler = self
 
         @tool(read_only=True)  # 只读：模型一次发出多个派发时可以并行
-        async def spawn_subagent(task: str) -> str:
+        async def spawn_subagent(task: str, agent: str = "") -> str:
             """派发一个只读的子任务去独立完成一项查找或调研，返回它的结论。
 
             适合：在大仓库里定位一段逻辑、几个互不依赖的问题、过程冗长但结论简短的工作。
@@ -66,7 +89,12 @@ class SubagentScheduler:
 
             Args:
                 task: 完整的任务说明
+                agent: 点名派给哪个子 Agent（见下面的列表）；不填就是通用的只读子任务
             """
-            return await scheduler.spawn(task, depth)
+            return await scheduler.spawn(task, depth, agent)
 
+        if self.profiles:
+            listing = "\n".join(f"- {p.name}：{p.description}" for p in self.profiles.values())
+            spawn_subagent = replace(spawn_subagent, description=spawn_subagent.description
+                                     + f"\n\n可以点名的子 Agent：\n{listing}")
         return spawn_subagent

@@ -86,7 +86,7 @@ def research_tools(store: SourceStore, provider: SearchProvider, cheap_model: Mo
                    fetch: Fetcher = http_get, max_searches: int = 8) -> list[Tool]:
     used = {"searches": 0}
 
-    @tool(read_only=True)
+    @tool(read_only=True, untrusted=True)
     async def web_search(query: str) -> str:
         """联网搜索，返回若干条结果的标题、网址和摘要。
 
@@ -106,7 +106,7 @@ def research_tools(store: SourceStore, provider: SearchProvider, cheap_model: Mo
         return "\n\n".join(f"{r['title']}\n{r['url']}\n{r['snippet']}" for r in results) + \
             f"\n\n（已用 {used['searches']}/{max_searches} 次搜索）"
 
-    @tool(read_only=True)
+    @tool(read_only=True, untrusted=True)
     async def read_page(url: str, question: str) -> str:
         """读取一个网页，摘出与问题相关的原文片段并登记为来源，返回来源编号和摘录。
 

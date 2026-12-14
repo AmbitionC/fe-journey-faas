@@ -58,11 +58,19 @@ class LocalExecutor:
             await reader
             status = f"退出码 {proc.returncode}"
         except asyncio.TimeoutError:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _kill(proc)
             reader.cancel()
             status = f"超过 {timeout} 秒未结束，已终止，下面是终止前的输出"
+        except asyncio.CancelledError:
+            _kill(proc)  # 用户中断：命令不能留在后台接着跑
+            reader.cancel()
+            raise
         out = b"".join(chunks)
         return status, out.decode(errors="replace")
+
+
+def _kill(proc) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass

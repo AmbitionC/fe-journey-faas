@@ -12,6 +12,7 @@ import asyncio
 import os
 
 from ..model import OpenAICompatModel
+from ..providers import make_model
 from ..tools.research.web import TavilySearch
 from ..types import Event
 from .supervisor import Budget, ResearchRun
@@ -35,7 +36,7 @@ def main() -> None:
     p.add_argument("--parallel", type=int, default=3)
     p.add_argument("--searches", type=int, default=8)
     args = p.parse_args()
-    model = OpenAICompatModel()
+    model = make_model()
     cheap = OpenAICompatModel(model=os.environ.get("LLM_CHEAP_MODEL")) if os.environ.get("LLM_CHEAP_MODEL") else model
     run = ResearchRun(model, TavilySearch(), args.out, cheap_model=cheap, on_event=render,
                       budget=Budget(args.rounds, args.parallel, args.searches))
