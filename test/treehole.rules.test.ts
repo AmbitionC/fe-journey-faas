@@ -1,3 +1,5 @@
+import { ADMIN_FACE, pseudoFace } from '../src/service/treehole/rules';
+import { isGeneratedNickName } from '../src/common/nickname';
 import * as assert from 'assert';
 import {
   LIMITS,
@@ -348,5 +350,16 @@ describe('树洞初始内容', () => {
     for (let i = 1; i < future.length; i++) assert.ok(future[i] - future[i - 1] <= 1.2, `第 ${future[i]} 天前断更`);
     // 上线时每一步都有八张以上，选了哪一步都不会看空
     for (const m of MOODS.filter(x => x.id !== 'custom')) assert.ok(past.filter(s => s.mood === m.id).length >= 8, m.id);
+  });
+});
+
+describe('树洞署名', () => {
+  it('初始纸条的化名：同一个花名永远同一个名字和头像种子，名字来自全站默认昵称词库', () => {
+    const a = pseudoFace('安静的蜗牛');
+    assert.deepStrictEqual(a, pseudoFace('安静的蜗牛'));
+    assert.strictEqual(a.avatar, '');
+    assert.strictEqual(a.avatarSeed, 'th:安静的蜗牛');
+    assert.ok(isGeneratedNickName(a.name));
+    assert.strictEqual(ADMIN_FACE.name, '树洞管理员');
   });
 });

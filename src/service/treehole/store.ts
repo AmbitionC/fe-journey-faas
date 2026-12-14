@@ -8,6 +8,9 @@ import {
   Risk,
   ViewerState,
   aliasFor,
+  ADMIN_FACE,
+  Face,
+  pseudoFace,
   fieldOf,
   LEGACY_MOODS,
   isMood,
@@ -56,7 +59,10 @@ export interface NoteRow {
 
 export interface NoteView {
   id: number;
+  /** 对外显示的名字：真实用户是账号昵称，初始纸条是化名 */
   alias: string;
+  avatar: string;
+  avatarSeed: string;
   mood: Mood;
   /** 自己写的状态，只有 mood = custom 时有 */
   moodText: string | null;
@@ -84,6 +90,8 @@ export interface NoteView {
 export interface CommentView {
   id: number;
   alias: string;
+  avatar: string;
+  avatarSeed: string;
   content: string;
   time: number;
   isOwner: boolean;
@@ -146,6 +154,32 @@ export interface AdminStats {
 
 export class TreeholeStore {
   private schemaReady: Promise<void> | null = null;
+
+  /**
+   * 账号 → 昵称和头像，由 TreeholeService 挂上（查 user 表）；单测里不挂，真实用户也退回化名。
+   * 查不到的账号同样退回化名，不让页面上出现空名字。
+   */
+  people: ((ids: string[]) => Promise<Map<string, Face>>) | null = null;
+
+  /** 给一批行定署名：初始内容用化名，真实用户用账号身份 */
+  private async faces(
+    rows: { user_id: string; alias: string; is_seed?: number | boolean }[]
+  ): Promise<Face[]> {
+    const ids = Array.from(
+      new Set(rows.filter(r => !r.is_seed).map(r => String(r.user_id)))
+    ).filter(Boolean);
+    let known = new Map<string, Face>();
+    if (ids.length && this.people) {
+      try {
+        known = await this.people(ids);
+      } catch {
+        known = new Map();
+      }
+    }
+    return rows.map(r =>
+      (!r.is_seed && known.get(String(r.user_id))) || pseudoFace(r.alias)
+    );
+  }
 
   /** 每条通知同时转给全站消息中心（铃铛）；由 TreeholeService 挂上，单测里不挂 */
   onNotify:
@@ -703,13 +737,14 @@ export class TreeholeStore {
     viewerId?: string
   ): Promise<NoteView[]> {
     const ids = rows.map(r => num(r.id));
-    const [reacts, comments, followups, mine] = await Promise.all([
+    const [reacts, comments, followups, mine, faces] = await Promise.all([
       this.reactionCounts(ids),
       this.commentCounts(ids),
       this.followupCounts(ids),
       this.myReactions(ids, viewerId),
+      this.faces(rows),
     ]);
-    return rows.map(r => {
+    return rows.map((r, i) => {
       const id = num(r.id);
       const types = reactionsFor(r.mood);
       const real = reacts.get(id) || {};
@@ -730,7 +765,9 @@ export class TreeholeStore {
       const isMine = !!viewerId && String(r.user_id) === String(viewerId);
       const v: NoteView = {
         id,
-        alias: r.alias,
+        alias: faces[i].name,
+        avatar: faces[i].avatar,
+        avatarSeed: faces[i].avatarSeed,
         mood: r.mood,
         moodText: r.mood === 'custom' ? r.mood_text || null : null,
         content: r.content,
@@ -894,7 +931,7 @@ export class TreeholeStore {
     if (row.status === 'removed' && !isAdmin) return null;
     const [note] = await this.toViews([row], viewerId);
     const cRows = (await this.q(
-      `SELECT id, user_id, alias, content, status, is_owner, is_admin, UNIX_TIMESTAMP(created_at) AS ts
+      `SELECT id, user_id, alias, content, status, is_owner, is_admin, is_seed, UNIX_TIMESTAMP(created_at) AS ts
        FROM treehole_comment
        WHERE note_id = ? AND created_at <= NOW() AND (status = 'approved' ${
          viewerId ? "OR (user_id = ? AND status = 'pending')" : ''
@@ -902,11 +939,22 @@ export class TreeholeStore {
        ORDER BY created_at ASC, id ASC LIMIT 200`,
       viewerId ? [id, viewerId] : [id]
     )) as any[];
-    const comments: CommentView[] = cRows.map(c => {
+    // 洞主的评论和纸条同一个署名（初始纸条的洞主评论也一样），管理员单独一个
+    const cFaces = await this.faces(
+      cRows.map(c =>
+        c.is_owner
+          ? { user_id: row.user_id, alias: row.alias, is_seed: row.is_seed }
+          : c
+      )
+    );
+    const comments: CommentView[] = cRows.map((c, i) => {
       const mine = !!viewerId && String(c.user_id) === String(viewerId);
+      const face = c.is_admin ? ADMIN_FACE : cFaces[i];
       return {
         id: num(c.id),
-        alias: c.is_owner ? '洞主' : c.is_admin ? '树洞管理员' : c.alias,
+        alias: face.name,
+        avatar: face.avatar,
+        avatarSeed: face.avatarSeed,
         content: c.content,
         time: num(c.ts),
         isOwner: !!c.is_owner,
