@@ -58,4 +58,24 @@ describe('副业经营计入会员 / 加油包收款', () => {
     assert.strictEqual(r.recent[0].amount, 14.5);
     assert.ok(calls.some(c => /CURDATE\(\)/.test(c.sql)));
   });
+
+  it('按商品和日期汇总到账单，标出商品在哪个站卖，不带订单号和账号', async () => {
+    const { s } = svc(sql =>
+      /GROUP BY m.sku, d/.test(sql)
+        ? [
+            { sku: 'member_month', d: '2026-12-10', n: 1, cents: 1990 },
+            { sku: 'member_pass', d: '2026-12-13', n: 1, cents: 4990 },
+            { sku: 'member_half', d: '2026-12-13', n: 2, cents: 9980 },
+          ]
+        : []
+    );
+    const r = await s.paidBySku(14);
+    const pass = r.find(x => x.sku === 'member_pass');
+    assert.deepStrictEqual(pass.sites, ['agent']);
+    assert.deepStrictEqual(pass.byDay, { '2026-12-13': 1 });
+    assert.strictEqual(pass.amount, 49.9);
+    assert.deepStrictEqual(r.find(x => x.sku === 'member_half').sites, ['invest']);
+    assert.deepStrictEqual(r.find(x => x.sku === 'member_month').sites, ['agent', 'invest']);
+    assert.deepStrictEqual(Object.keys(pass).sort(), ['amount', 'byDay', 'count', 'kind', 'name', 'sites', 'sku']);
+  });
 });
