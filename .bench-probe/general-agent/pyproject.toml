@@ -1,0 +1,27 @@
+[project]
+name = "general-agent"
+version = "0.1.0"
+description = "从零手写的通用 Agent：编程模式 + 研究模式"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "cryptography>=42"]
+mesh = ["cryptography>=42"]
+desktop = ["pystray>=0.19", "pillow>=10"]
+
+[project.scripts]
+agent = "agent.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["agent*"]
+
+[tool.setuptools.package-data]
+"agent.web" = ["static/*.html"]

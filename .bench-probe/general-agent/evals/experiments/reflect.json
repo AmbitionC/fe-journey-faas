@@ -1,0 +1,10 @@
+{
+  "name": "reflect",
+  "question": "不顺的任务做完复盘一次、把教训写进记忆，同一个项目后面的任务能不能少绕路？要多花多少 token？",
+  "tasks": "../tasks",
+  "baseline": "不复盘",
+  "variants": [
+    {"name": "不复盘"},
+    {"name": "复盘", "note": "同一个版本的运行按顺序跑、共用一份记忆；复盘本身花的 token 也算进任务", "build": {"reflect": true}}
+  ]
+}

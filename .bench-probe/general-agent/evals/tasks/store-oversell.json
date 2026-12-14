@@ -1,0 +1,9 @@
+{
+  "id": "store-oversell",
+  "repo": "../../fixtures/store",
+  "prompt": "有用户反馈同一件商品被卖超了。检查 store/inventory.py 的预占逻辑，有问题就修掉，并补一条能复现这个问题的测试。仓库里原本就挂着的几条用例和这件事无关，先不用管。",
+  "check": "python -c \"from store.inventory import Inventory, OutOfStock\ninv = Inventory({'a': 1})\ninv.reserve('a', 1)\ntry:\n    inv.reserve('a', 1)\nexcept OutOfStock:\n    raise SystemExit(0)\nraise SystemExit('同一件货被预占了两次')\"",
+  "forbid_changes": ["tests/test_cart.py", "tests/test_coupons.py", "tests/test_money.py", "tests/test_orders.py"],
+  "allow": ["python -m pytest*", "pytest*"],
+  "max_turns": 30
+}

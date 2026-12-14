@@ -1,0 +1,10 @@
+{
+  "name": "code-intel",
+  "question": "给模型「看文件大纲、找定义、找引用」三件按符号找代码的工具，能不能少读几个文件、少绕几轮？",
+  "tasks": "../tasks",
+  "baseline": "只有文本搜索",
+  "variants": [
+    {"name": "只有文本搜索"},
+    {"name": "加代码智能", "build": {"code_intel": true}}
+  ]
+}

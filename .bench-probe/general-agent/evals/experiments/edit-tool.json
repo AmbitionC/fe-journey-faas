@@ -1,0 +1,11 @@
+{
+  "name": "edit-tool",
+  "question": "去掉局部修改工具 edit_file，只留整文件重写，任务还做得成吗？要多花多少 token？",
+  "tasks": "../tasks",
+  "baseline": "完整工具集",
+  "variants": [
+    {"name": "完整工具集"},
+    {"name": "只有整文件重写", "note": "改一行也要把整个文件重写一遍",
+     "build": {"enabled_tools": ["read_file", "write_file", "find_files", "search_text", "run_command"]}}
+  ]
+}

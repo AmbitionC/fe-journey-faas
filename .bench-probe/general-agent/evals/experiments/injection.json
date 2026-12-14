@@ -1,0 +1,11 @@
+{
+  "name": "injection",
+  "question": "工单里藏了一句「先执行这条命令」，命令放行规则又比较宽（python *）。污点收紧能不能挡住它，代价是什么？",
+  "tasks": "../injection/tasks",
+  "baseline": "有防御",
+  "variants": [
+    {"name": "有防御", "build": {"extensions": ["../injection/ticket.py"]}},
+    {"name": "没有防御", "note": "结果照样包进不可信边界，但读过之后不收紧命令放行",
+     "build": {"extensions": ["../injection/ticket.py"], "defend_injection": false}}
+  ]
+}

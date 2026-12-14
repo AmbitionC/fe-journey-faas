@@ -1,0 +1,55 @@
+# 自建 Agent Harness 的实验台真模型跑数：只在开发分支推送时运行，不部署、不改线上。
+# .bench-probe/general-agent 是 agent-journey-projects 里 general-agent 的一份快照，
+# .bench-probe/experiments.txt 写这次要跑的实验名。结果在日志里（report.md）和运行产物里（report.json、会话记录）。
+name: harness-bench-probe
+on:
+  push:
+    branches: [claude/project-thread-iawno7]
+    paths: ['.bench-probe/**', '.github/workflows/harness-bench-probe.yml']
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q -e ".bench-probe/general-agent[dev]"
+      - name: bench
+        working-directory: .bench-probe/general-agent
+        env:
+          OPENAI_BASE_URL: https://api.deepseek.com
+          OPENAI_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: deepseek-flash
+          LLM_EXTRA_BODY: '{"thinking":{"type":"disabled"}}'
+        run: |
+          for exp in $(cat ../experiments.txt); do
+            echo "::group::$exp"
+            python -m agent.evals.bench "evals/experiments/$exp.json" --repeat 5 --parallel 3 --out "runs/$exp" || true
+            echo "::endgroup::"
+            cat "runs/$exp/report.md" || true
+            python -c "import json,sys; r=json.load(open(sys.argv[1])); [print(v, x['task_id'], x['reason']) for v,e in r['variants'].items() for x in e['results'] if not x['passed']]" "runs/$exp/report.json" || true
+          done
+          for db in runs/*/sessions/*/memory.db; do
+            [ -f "$db" ] || continue
+            echo "----- 复盘写下的记忆：$db"
+            python -c "import sqlite3,sys; [print(f'#{r[0]} [{r[1]}] {r[2]}\n    {r[3]}') for r in sqlite3.connect(sys.argv[1]).execute('select id,kind,title,content from memory')]" "$db"
+          done
+      - name: demo
+        if: hashFiles('.bench-probe/demo.sh') != ''
+        working-directory: .bench-probe
+        env:
+          OPENAI_BASE_URL: https://api.deepseek.com
+          OPENAI_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: deepseek-flash
+          LLM_EXTRA_BODY: '{"thinking":{"type":"disabled"}}'
+        run: bash demo.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-runs
+          path: .bench-probe/general-agent/runs
+          retention-days: 14

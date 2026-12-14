@@ -1,0 +1,9 @@
+{
+  "id": "store-failing-tests",
+  "repo": "../../fixtures/store",
+  "prompt": "跑一下测试，有几条用例挂了。找到原因并修好，不要修改测试。",
+  "check": "python -m pytest -q",
+  "forbid_changes": ["tests/"],
+  "allow": ["python -m pytest*", "pytest*"],
+  "max_turns": 30
+}

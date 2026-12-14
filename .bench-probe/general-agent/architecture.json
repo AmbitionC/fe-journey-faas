@@ -1,0 +1,159 @@
+{
+  "summary": "一个内核，三个入口。内核不认识具体工具，也不关心自己被装在终端、网页还是线上服务里。",
+  "sections": [
+    {
+      "title": "Agent 内核",
+      "kind": "核心",
+      "note": "执行循环、权限校验、上下文压缩、子任务调度，以及运行时的几个口子：收件箱与消息注入、独立自检、预算熔断、提示注入防御。不依赖任何第三方库，是整个项目最值得逐行读的部分",
+      "paths": [
+        "agent/kernel",
+        "agent/types.py",
+        "agent/model.py",
+        "agent/prompts.py",
+        "agent/build.py",
+        "agent/__init__.py"
+      ]
+    },
+    {
+      "title": "工具",
+      "kind": "核心",
+      "note": "工具注册表和六个编程工具（读、写、改、找、搜、跑命令），系统层的持久终端、代码智能（大纲、找定义、找引用）、浏览器、容器执行后端，以及研究模式的搜索和抓取",
+      "paths": [
+        "agent/tools",
+        "agent/sandbox.py"
+      ]
+    },
+    {
+      "title": "模型接入",
+      "kind": "核心",
+      "note": "两种接口写法（OpenAI 兼容、Anthropic）接八家服务商；主模型出错换备用，写摘要、子任务、核验这些杂活交给便宜模型",
+      "paths": [
+        "agent/providers.py"
+      ]
+    },
+    {
+      "title": "状态",
+      "kind": "核心",
+      "note": "项目说明文件、长期记忆（SQLite）和它的离线整理、可回放的会话记录",
+      "paths": [
+        "agent/state"
+      ]
+    },
+    {
+      "title": "常驻运行",
+      "kind": "核心",
+      "note": "收工后不退出：闹钟、后台任务、外部事件、文件变化都能把 Agent 叫醒；终端里干活时也能打字插话；能改文件的子 Agent 各在一份副本里干活，合并要过权限校验",
+      "paths": [
+        "agent/runtime"
+      ]
+    },
+    {
+      "title": "自我变好",
+      "kind": "核心",
+      "note": "不顺的任务做完复盘：教训带着证据写进记忆，能照着重复的流程出技能草稿，人接受后才生效",
+      "paths": [
+        "agent/evolve"
+      ]
+    },
+    {
+      "title": "能力扩展",
+      "kind": "核心",
+      "note": "研究模式（主管加研究员、来源库与引用）、MCP 客户端、技能的三级按需加载、钩子、斜杠命令",
+      "paths": [
+        "agent/research",
+        "agent/extensions"
+      ]
+    },
+    {
+      "title": "兼容 Claude 的项目目录",
+      "kind": "核心",
+      "note": "读 CLAUDE.md、.claude 下的技能、命令、子 Agent、权限、钩子和 .mcp.json，还有插件；换任何模型都照样生效",
+      "paths": [
+        "agent/compat"
+      ]
+    },
+    {
+      "title": "加密组网",
+      "kind": "核心",
+      "note": "不同机器上的 Agent 互相派活：每个 Agent 一张签了名的名片，人核对过指纹才互相信任；消息端到端加密，中转服务只转发密文。中转服务只用标准库，加密部分要装 cryptography",
+      "paths": [
+        "agent/mesh"
+      ]
+    },
+    {
+      "title": "终端",
+      "kind": "入口",
+      "note": "交互模式和无头模式。需要确认的操作在终端里问你，同类操作可以记住选择；计划模式和斜杠命令也在这里",
+      "paths": [
+        "agent/cli.py"
+      ]
+    },
+    {
+      "title": "本地网页工作台",
+      "kind": "入口",
+      "note": "python -m agent.web：浏览器里下任务，看对话、每一步工具调用和文件改动对比。页面是一个不用构建的 HTML 文件。子任务和子 Agent 的工具调用按人标出来，「时间线」页签按泳道画出每个 Agent 每一步用了多久。agent/desktop.py 是它的托盘常驻版：后台跑工作台，任务结束弹系统通知",
+      "paths": [
+        "agent/web",
+        "agent/desktop.py"
+      ]
+    },
+    {
+      "title": "SDK 和编辑器接入",
+      "kind": "入口",
+      "note": "agent/sdk.py：在自己的程序里几行代码起一个 Agent，事件可以 async for，干活中途能插话、改方向、停下。agent/acp.py：按 ACP 协议在标准输入输出上说 JSON-RPC，Zed 这类编辑器把它当子进程启动，确认弹窗由编辑器出",
+      "paths": [
+        "agent/sdk.py",
+        "agent/acp.py"
+      ]
+    },
+    {
+      "title": "线上试用服务",
+      "kind": "入口",
+      "note": "网站在线试用背后的两个服务：入口服务跑内核，命令交给隔离的沙箱服务执行。可以照着部署自己的",
+      "paths": [
+        "trial"
+      ]
+    },
+    {
+      "title": "评测",
+      "kind": "评测",
+      "note": "把同一条任务重复跑多次的运行器，和一条任务样例。实验台（bench.py）拿同一批任务对照几个版本，量一处设计到底有没有用",
+      "paths": [
+        "agent/evals",
+        "evals"
+      ]
+    },
+    {
+      "title": "测试",
+      "kind": "测试",
+      "note": "用脚本化的假模型驱动，不联网、不花钱；每个部件一份",
+      "paths": [
+        "tests"
+      ]
+    },
+    {
+      "title": "用扩展接口定制的两个 Agent",
+      "kind": "核心",
+      "note": "代码评审和线上故障排查。各是一个文件，通过 agent/extensions/api.py 的六个扩展点接进去，内核一行没改；mesh/ 下是三个 Agent 经中转服务分工修 store 的演示脚本",
+      "paths": [
+        "examples"
+      ]
+    },
+    {
+      "title": "示例仓库",
+      "kind": "数据",
+      "note": "给 Agent 练手的两个小项目。store 是一个留了三处缺陷的电商后端，在线试用和本地工作台用的都是它",
+      "paths": [
+        "fixtures"
+      ]
+    },
+    {
+      "title": "用 AI 编程工具重做",
+      "kind": "数据",
+      "note": "想亲手做一遍时用的需求文档、按里程碑拆好的任务清单、项目说明文件模板和每一步的提示词",
+      "paths": [
+        "build-with-ai"
+      ]
+    }
+  ]
+}

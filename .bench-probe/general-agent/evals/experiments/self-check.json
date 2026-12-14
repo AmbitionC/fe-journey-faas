@@ -1,0 +1,10 @@
+{
+  "name": "self-check",
+  "question": "改过文件的任务，收工前另起一个核验员独立检查一遍，通过率能高多少，要多花多少 token？",
+  "tasks": "../tasks",
+  "baseline": "不核验",
+  "variants": [
+    {"name": "不核验"},
+    {"name": "独立核验", "build": {"verify": true}}
+  ]
+}

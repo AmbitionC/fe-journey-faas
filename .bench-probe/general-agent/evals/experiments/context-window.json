@@ -1,0 +1,10 @@
+{
+  "name": "context-window",
+  "question": "把上下文窗口从 64k 压到 8k，逼它频繁压缩历史，任务还做得成吗？",
+  "tasks": "../tasks",
+  "baseline": "64k",
+  "variants": [
+    {"name": "64k"},
+    {"name": "8k", "note": "压缩会丢掉早先读过的文件内容，要靠重读补回来", "build": {"window_tokens": 8000}}
+  ]
+}
