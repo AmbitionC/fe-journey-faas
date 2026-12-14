@@ -387,6 +387,46 @@ export class GrowthService {
     return out;
   }
 
+  /**
+   * 近 N 天已到账的会员 / 加油包，按商品和到账日期汇总（只有数量和金额，不含订单号、账号）。
+   * 起因（2026-12-14）：用量盘点只看了旧 order 表的漏斗，把支付宝会员单漏了，报成「付费 0」。
+   * mcp_order 不记订单来自哪个站，sites 按商品的售卖范围给：半年通行证只在 Agent Journey 卖，
+   * 会员半年卡只在 Invest 卖，月卡两边都卖（分不出来）。
+   */
+  async paidBySku(days = 7, exclude?: string[]) {
+    void exclude; // 内部账号的排除走 mcpWhere（配置名单 + 管理员），与收款流水同口径
+    const since = new Date(Date.now() - days * 86400000);
+    const { w, params } = this.mcpWhere(since);
+    const rows: any[] = await this.orderModel.manager.query(
+      `SELECT m.sku, DATE_FORMAT(m.paid_at, '%Y-%m-%d') d, COUNT(*) n, COALESCE(SUM(m.amount_cents),0) cents
+         FROM mcp_order m LEFT JOIN \`user\` u ON (u.id = m.user_id OR u.phoneNumber = m.user_id)
+        WHERE ${w} GROUP BY m.sku, d ORDER BY d`,
+      params
+    );
+    const bySku = new Map<string, any>();
+    for (const r of rows) {
+      const sku = String(r.sku);
+      const def = findSku(sku);
+      const it =
+        bySku.get(sku) ||
+        bySku
+          .set(sku, {
+            sku,
+            name: def?.name || sku,
+            kind: def?.kind === 'plan' ? 'plan' : 'pack',
+            sites: def?.products || ['agent', 'invest'],
+            count: 0,
+            amount: 0,
+            byDay: {} as Record<string, number>,
+          })
+          .get(sku);
+      it.count += Number(r.n);
+      it.amount = Number((it.amount + Number(r.cents) / 100).toFixed(2));
+      it.byDay[String(r.d)] = (it.byDay[String(r.d)] || 0) + Number(r.n);
+    }
+    return [...bySku.values()];
+  }
+
   /** 收款流水：最近 N 笔会员/加油包到账 + 今日合计，给个人看板「副业经营」实时展示。 */
   async recentPayments(limit = 10) {
     const { w, params } = this.mcpWhere(new Date('2000-01-01'));
@@ -553,13 +593,18 @@ export class GrowthService {
       (byType.pdf?.count || 0) + (byType.book?.count || 0);
     const icebreakerAmount =
       (byType.pdf?.amount || 0) + (byType.book?.amount || 0);
-    const highValue = HIGH_VALUE_ORDER_TYPES.reduce(
-      (s, t) => s + (byType[t]?.count || 0),
-      0
+    // 支付宝会员单在 mcp_order 里，旧 order 表看不到；只在 Invest 卖的商品不算进本站漏斗。
+    const mcpPlans = ((await this.paidBySku(days, exclude).catch(() => [])) as any[]).filter(
+      p => p.kind === 'plan' && p.sites.includes('agent')
     );
-    const highValueAmount = HIGH_VALUE_ORDER_TYPES.reduce(
-      (s, t) => s + (byType[t]?.amount || 0),
-      0
+    const highValue =
+      HIGH_VALUE_ORDER_TYPES.reduce((s, t) => s + (byType[t]?.count || 0), 0) +
+      mcpPlans.reduce((s, p) => s + p.count, 0);
+    const highValueAmount = Number(
+      (
+        HIGH_VALUE_ORDER_TYPES.reduce((s, t) => s + (byType[t]?.amount || 0), 0) +
+        mcpPlans.reduce((s, p) => s + p.amount, 0)
+      ).toFixed(2)
     );
 
     const rate = (a: number, b: number) =>
