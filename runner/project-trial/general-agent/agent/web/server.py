@@ -108,6 +108,8 @@ class Workbench:
         self.workdir = self.tmp / self.repo.name
         self.history: list[tuple[str, str]] = []
         self.agent = None  # 正在运行的那个 Agent，停止按钮用
+        self.task = ""     # 正在跑的任务
+        self.listeners: list[Callable[[str, dict], None]] = []   # 任务开始、结束时通知（桌面托盘用）
         self.reset()
 
     def reset(self) -> None:
@@ -131,18 +133,31 @@ class Workbench:
         # 之前几句对话接在系统提示词后面，它才知道“刚才那个”指什么。文件的现状已经在工作副本里了
         for role, text in self.history[-6:]:
             agent.messages.append(Message(role, text[:1500]))
-        self.agent = agent
+        self.agent, self.task = agent, task
+        self._notify("start", {"task": task})
         try:
             outcome = await agent.run(task)
+        except Exception as e:
+            self._notify("done", {"task": task, "stopped": "error", "text": str(e)})
+            raise
         finally:
-            self.agent = None
+            self.agent, self.task = None, ""
         after = read_tree(self.workdir)
         self.history += [("user", task), ("assistant", outcome.text)]
+        self._notify("done", {"task": task, "stopped": outcome.stopped, "text": outcome.text,
+                              "turns": outcome.turns})
         return {"stopped": outcome.stopped, "turns": outcome.turns,
                 "input_tokens": outcome.usage.input, "output_tokens": outcome.usage.output,
                 "changed_files": [{"path": k, "before": before.get(k, ""), "after": after.get(k, "")}
                                   for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)],
                 "files": after}
+
+    def _notify(self, kind: str, data: dict) -> None:
+        for fn in self.listeners:
+            try:
+                fn(kind, data)
+            except Exception:  # 通知失败不能影响任务本身
+                pass
 
     def close(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
