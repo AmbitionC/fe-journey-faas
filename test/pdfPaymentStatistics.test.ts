@@ -186,7 +186,7 @@ describe('资料核实统计 SQL 回归（本地内存数据）', function () {
     assert.strictEqual(data.referral.name, 'referralSummary');
     assert.strictEqual(data.trialUsage.name, 'trialUsage');
     // 板块看板没注入时不拖垮整份导出
-    assert.deepStrictEqual(data.sections, { treehole: null, bootcamp: null });
+    assert.deepStrictEqual(data.sections, { treehole: null, bootcamp: null, consult: null });
     c.treeholeService = { adminStats: async (d: number) => ({ days: d }) } as any;
     c.bootcampService = {
       adminStats: async () => ({ total: 2, active: 1, withdrawn: 1, byStatus: {}, byDay: {}, funnel: [], stage: {} }),
@@ -195,6 +195,7 @@ describe('资料核实统计 SQL 回归（本地内存数据）', function () {
     assert.strictEqual(again.treehole.days, 7);
     // 冲刺营只出计数，不带登记明细里的分布
     assert.deepStrictEqual(Object.keys(again.bootcamp).sort(), ['active', 'byDay', 'byStatus', 'funnel', 'total', 'withdrawn']);
+    assert.deepStrictEqual(Object.keys(again.consult).sort(), ['active', 'byDay', 'byStatus', 'funnel', 'total', 'withdrawn']);
   });
 
   it('复盘导出：没有密钥时管理员登录态也能导，普通用户和未登录不行', async () => {
