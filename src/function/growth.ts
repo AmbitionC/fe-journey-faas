@@ -12,6 +12,8 @@ import { Context } from '@midwayjs/faas';
 import { RedisService } from '@midwayjs/redis';
 import { GrowthService } from '../service/growth';
 import { MetricsService } from '../service/metrics';
+import { TreeholeService } from '../service/treehole';
+import { BootcampService } from '../service/bootcamp';
 import { NoAuth } from '../decorator/noAuth';
 import { resolveUserInfo, assertAdmin } from '../common/admin.guard';
 import { R } from '../common/base.error.utils';
@@ -38,6 +40,12 @@ export class GrowthHTTPService {
 
   @Inject()
   metricsService: MetricsService;
+
+  @Inject()
+  treeholeService: TreeholeService;
+
+  @Inject()
+  bootcampService: BootcampService;
 
   @Config('syncSecret')
   syncSecret: string;
@@ -145,6 +153,24 @@ export class GrowthHTTPService {
         this.growthService.eventBreakdown(days, excludeUsers).catch(() => null),
         this.growthService.referralSummary(days, excludeUsers).catch(() => null),
       ]);
+    // 2026-12-14 owner 问「树洞真的有人用吗、冲刺营有人报名吗」：两个板块的管理看板数字一并导出，
+    // 都是聚合计数（已排除内部账号和树洞初始纸条），不含手机号和正文，云端复盘不用再进管理后台。
+    const [treehole, bootcamp] = await Promise.all([
+      Promise.resolve()
+        .then(() => this.treeholeService.adminStats(days))
+        .catch(() => null),
+      Promise.resolve()
+        .then(() => this.bootcampService.adminStats())
+        .then(({ total, active, withdrawn, byStatus, byDay, funnel }: any) => ({
+          total,
+          active,
+          withdrawn,
+          byStatus,
+          byDay,
+          funnel,
+        }))
+        .catch(() => null),
+    ]);
     return {
       success: true,
       data: {
@@ -171,6 +197,7 @@ export class GrowthHTTPService {
         skill,
         eventBreakdown,
         referral,
+        sections: { treehole, bootcamp },
       },
     };
   }
