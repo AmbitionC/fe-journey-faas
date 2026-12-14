@@ -157,20 +157,25 @@ export class GrowthHTTPService {
       ]);
     // 2026-12-14 owner 问「树洞真的有人用吗、冲刺营有人报名吗」：两个板块的管理看板数字一并导出，
     // 都是聚合计数（已排除内部账号和树洞初始纸条），不含手机号和正文，云端复盘不用再进管理后台。
-    const [treehole, bootcamp] = await Promise.all([
+    const pickCounts = ({ total, active, withdrawn, byStatus, byDay, funnel }: any) => ({
+      total,
+      active,
+      withdrawn,
+      byStatus,
+      byDay,
+      funnel,
+    });
+    const [treehole, bootcamp, consult] = await Promise.all([
       Promise.resolve()
         .then(() => this.treeholeService.adminStats(days))
         .catch(() => null),
       Promise.resolve()
         .then(() => this.bootcampService.adminStats())
-        .then(({ total, active, withdrawn, byStatus, byDay, funnel }: any) => ({
-          total,
-          active,
-          withdrawn,
-          byStatus,
-          byDay,
-          funnel,
-        }))
+        .then(pickCounts)
+        .catch(() => null),
+      Promise.resolve()
+        .then(() => this.bootcampService.adminStats('consult'))
+        .then(pickCounts)
         .catch(() => null),
     ]);
     return {
@@ -200,7 +205,7 @@ export class GrowthHTTPService {
         skill,
         eventBreakdown,
         referral,
-        sections: { treehole, bootcamp },
+        sections: { treehole, bootcamp, consult },
       },
     };
   }

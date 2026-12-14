@@ -1,5 +1,8 @@
 import * as assert from 'assert';
 import {
+  CONSULT,
+  CONSULT_OPTIONS,
+  cleanConsult,
   COHORT,
   cleanIntent,
   cleanWechat,
@@ -70,6 +73,19 @@ describe('冲刺营意向：规则', () => {
     const nextMorning = new Date(`${COHORT.intentDeadline}T16:30:00Z`);
     assert.strictEqual(intentClosed(COHORT, nextMorning), true);
     assert.strictEqual(daysLeft(COHORT, nextMorning), 0);
+  });
+
+  it('一对一咨询报名：阶段和想要的帮助必填，方向/准备程度留空', () => {
+    assert.strictEqual((cleanConsult({ needs: ['mock'] }) as any).error, '请选一下你现在的阶段');
+    assert.strictEqual((cleanConsult({ stage: 'grad2027', needs: ['project_x'] }) as any).error, '想要的帮助至少选一项');
+    const r = cleanConsult({ stage: 'grad2027', needs: ['mock', 'mock', 'career'], budget: 'b99_199', note: '  想练  二面 ' }) as any;
+    assert.strictEqual(r.ok, true);
+    assert.deepStrictEqual(r.value.needs, ['mock', 'career']);
+    assert.strictEqual(r.value.budget, 'b99_199');
+    assert.strictEqual(r.value.note, '想练 二面');
+    assert.strictEqual(r.value.direction, '');
+    // 冲刺营的价位档不认
+    assert.strictEqual((cleanConsult({ stage: 'working', needs: ['resume'], budget: 'gt1000' }) as any).value.budget, null);
   });
 
   it('人数不到门槛不对外展示', () => {
@@ -167,5 +183,16 @@ describe('冲刺营意向（真 MySQL）', function () {
     assert.ok(Array.isArray(s.funnel));
     const list = await store.list(C, [OWNER]);
     assert.strictEqual(list.find(r => r.userId === OWNER)?.internal, true);
+  });
+
+  it('一对一咨询报名和冲刺营分开记，同一个人两边各一条', async () => {
+    const v = (cleanConsult({ stage: 'grad2027', needs: ['mock'], budget: 'lt99' }) as any).value;
+    assert.deepStrictEqual(await store.upsert(CONSULT.slug, A, v, 'services'), { created: true });
+    assert.strictEqual(await store.activeCount(CONSULT.slug), 1);
+    assert.ok(await store.mine(C, A));
+    const s = await store.stats(CONSULT.slug, [], CONSULT_OPTIONS);
+    assert.strictEqual(s.needs.mock, 1);
+    assert.strictEqual(s.budget.lt99, 1);
+    assert.strictEqual(s.needs.project, 0);
   });
 });
