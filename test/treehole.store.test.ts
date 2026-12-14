@@ -70,6 +70,9 @@ describe('树洞（真 MySQL）', function () {
       assert.strictEqual(it.isSeed, undefined);
       assert.strictEqual(it.mine, false);
       assert.ok(it.alias && it.time > 0);
+      // 初始纸条用全站默认昵称那套词库起的名字，配默认头像，不再是「安静的蜗牛」式花名
+      assert.ok(it.avatarSeed.startsWith('th:'));
+      assert.strictEqual(it.avatar, '');
     }
     assert.strictEqual(await svc.store.seedMissing(SEED_NOTES), 0);
     const [{ n }] = await q('SELECT COUNT(*) n FROM treehole_note WHERE is_seed = 1 AND parent_id IS NULL');
@@ -224,7 +227,7 @@ describe('树洞（真 MySQL）', function () {
     assert.strictEqual((await svc.home('1')).unread, 0);
   });
 
-  it('评论：hug 模式只收短句，花名在同一张纸条下固定，洞主显示为洞主', async () => {
+  it('评论：hug 模式只收短句，同一个人署名固定，洞主的评论和纸条同名', async () => {
     await assert.rejects(() => svc.comment('2', { noteId, content: '字'.repeat(LIMITS.commentHugMax + 1) }), /最多/);
     const c1 = await svc.comment('2', { noteId, content: '替你骂一句，腾讯也这样' });
     assert.strictEqual(c1.held, false);
@@ -235,9 +238,31 @@ describe('树洞（真 MySQL）', function () {
     assert.strictEqual(d.comments[0].content, '替你骂一句，某厂也这样');
     assert.strictEqual(d.comments[0].alias, d.comments[1].alias);
     assert.notStrictEqual(d.comments[0].alias, d.note.alias);
-    assert.strictEqual(d.comments[2].alias, '洞主');
+    assert.strictEqual(d.comments[2].alias, d.note.alias);
+    assert.strictEqual(d.comments[2].isOwner, true);
     assert.strictEqual(d.note.commentCount, 3);
     assert.ok((await svc.notices('1')).items.some(n => n.kind === 'comment' && n.count === 2));
+  });
+
+  it('署名：真实用户显示账号昵称和头像，长串数字打码；查不到账号退回化名', async () => {
+    await q('CREATE TABLE `user` (id INT AUTO_INCREMENT PRIMARY KEY, phoneNumber VARCHAR(32), nickName VARCHAR(64), avatar VARCHAR(255))');
+    try {
+      await q("INSERT INTO `user` (phoneNumber, nickName, avatar) VALUES ('2', '小明同学', 'bunny-scarf'), ('1', '用户13812345678', '')");
+      const d = await svc.detail(noteId, '1');
+      assert.strictEqual(d.note.alias, '用户138******78');
+      assert.strictEqual(d.note.avatar, '');
+      assert.ok(/^u\d+$/.test(d.note.avatarSeed));
+      assert.strictEqual(d.comments[0].alias, '小明同学');
+      assert.strictEqual(d.comments[0].avatar, 'bunny-scarf');
+      assert.strictEqual(d.comments[2].alias, d.note.alias);
+      // 视图里依旧不带账号
+      assert.ok(!JSON.stringify(d).includes('13812345678'));
+      // 初始纸条不受影响
+      const seedItem = (await svc.feed({ tab: 'all', userId: 'u1' })).items.find((it: any) => it.avatarSeed.startsWith('th:'));
+      assert.ok(seedItem);
+    } finally {
+      await q('DROP TABLE `user`');
+    }
   });
 
   it('评论：不友善的先不公开，只有评论者自己看得到', async () => {
