@@ -36,6 +36,9 @@ resources:
         port: 9000
       environmentVariables:
         NODE_ENV: production
+        # 算法运行与提交使用独立的 Judge0 沙箱。未配置时保持现有 JS/TS 兜底。
+        JUDGE0_API_URL: ${env('JUDGE0_API_URL', '')}
+        JUDGE0_API_KEY: ${env('JUDGE0_API_KEY', '')}
         LLM_PROVIDER: ${env('LLM_PROVIDER')}
         LLM_API_KEY: ${env('LLM_API_KEY')}
         LLM_MODEL: ${env('LLM_MODEL')}
