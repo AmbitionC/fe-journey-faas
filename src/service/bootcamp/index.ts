@@ -5,6 +5,9 @@ import { sendAlertMail } from '../../mcp/payNotify';
 import { BootcampStore } from './store';
 import {
   COHORT,
+  CONSULT,
+  CONSULT_OPTIONS,
+  cleanConsult,
   OPTIONS,
   STATUSES,
   IntentInput,
@@ -115,7 +118,62 @@ export class BootcampService {
     return { withdrawn: ok };
   }
 
-  async adminList() {
+  /** 一对一咨询报名：页面信息（只有我的报名，不出人数） */
+  async consultInfo(userId?: string) {
+    return {
+      name: CONSULT.name,
+      options: CONSULT_OPTIONS,
+      mine: userId ? await this.store.mine(CONSULT.slug, userId) : null,
+    };
+  }
+
+  async consultSubmit(userId: string, body: IntentInput & { source?: string }) {
+    const r = cleanConsult(body);
+    if (r.ok === false) throw R.validateError(r.error);
+    const source = body?.source ? String(body.source).slice(0, 64) : null;
+    const { created } = await this.store.upsert(
+      CONSULT.slug,
+      userId,
+      r.value,
+      source
+    );
+    if (created && !this.exclude.includes(userId)) {
+      const n = await this.store.activeCount(CONSULT.slug, this.exclude);
+      const v = r.value;
+      this.alert(
+        `一对一咨询新报名（第 ${n} 位）`,
+        [
+          OPTIONS.stage[v.stage as keyof typeof OPTIONS.stage],
+          `想要：${v.needs
+            .map(k => CONSULT_OPTIONS.needs[k as keyof typeof CONSULT_OPTIONS.needs])
+            .join('、')}`,
+          v.budget
+            ? `价位：${CONSULT_OPTIONS.budget[v.budget as keyof typeof CONSULT_OPTIONS.budget]}`
+            : '',
+          v.note ? `留言：${v.note}` : '',
+          `联系方式在管理后台：${ADMIN_URL}?kind=consult`,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      ).catch(() => undefined);
+    }
+    return { created, mine: await this.store.mine(CONSULT.slug, userId) };
+  }
+
+  async consultWithdraw(userId: string) {
+    return { withdrawn: await this.store.withdraw(CONSULT.slug, userId) };
+  }
+
+  /** 管理后台列表：kind = consult 看一对一咨询报名，其余看冲刺营 */
+  async adminList(kind?: string) {
+    if (kind === 'consult')
+      return {
+        kind: 'consult',
+        cohort: { slug: CONSULT.slug, name: CONSULT.name },
+        options: CONSULT_OPTIONS,
+        statuses: STATUSES,
+        rows: await this.store.list(CONSULT.slug, this.exclude),
+      };
     return {
       cohort: COHORT,
       options: OPTIONS,
@@ -124,7 +182,20 @@ export class BootcampService {
     };
   }
 
-  async adminStats() {
+  async adminStats(kind?: string) {
+    if (kind === 'consult')
+      return {
+        kind: 'consult',
+        cohort: { slug: CONSULT.slug, name: CONSULT.name },
+        options: CONSULT_OPTIONS,
+        statuses: STATUSES,
+        ...(await this.store.stats(
+          CONSULT.slug,
+          this.exclude,
+          CONSULT_OPTIONS,
+          'consult'
+        )),
+      };
     return {
       cohort: COHORT,
       options: OPTIONS,

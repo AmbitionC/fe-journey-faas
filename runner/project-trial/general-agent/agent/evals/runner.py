@@ -22,7 +22,9 @@ from pathlib import Path
 
 from ..build import build_coding_agent
 from ..kernel.permission import Rule
-from ..model import ModelClient, OpenAICompatModel
+from ..evolve.reflect import reflect, worth_reflecting
+from ..model import ModelClient
+from ..providers import make_model
 
 WRITE_TOOLS = ("write_file", "edit_file")
 
@@ -102,8 +104,12 @@ async def run_task(task: Task, model: ModelClient, sessions_dir: Path, run_index
         session_file = sessions_dir / f"{task.id}-{run_index}.jsonl"
         # 无头模式：需要询问的一律视为拒绝，放行规则必须显式写在任务里
         rules = [Rule("run_command", p, "allow") for p in task.allow] + [Rule(t, "*", "allow") for t in WRITE_TOOLS]
+        build = dict(build or {})
+        learn = build.pop("reflect", False)
+        if learn:  # 复盘实验：同一个版本的所有运行共用一份记忆，前面的教训后面看得到
+            build.update(memory_db=str(sessions_dir / "memory.db"), memory_scope="bench")
         agent = build_coding_agent(model, workdir, rules=rules, headless=True, session_file=session_file,
-                                   **{"max_turns": task.max_turns, "home": tmp, **(build or {})})
+                                   **{"max_turns": task.max_turns, "home": tmp, **build})
         started = time.monotonic()
         try:
             outcome = await asyncio.wait_for(agent.run(task.prompt), timeout=task.timeout)
@@ -112,6 +118,14 @@ async def run_task(task: Task, model: ModelClient, sessions_dir: Path, run_index
             stopped, turns, usage = "timeout", 0, None
         seconds = time.monotonic() - started
         passed, reason = grade(task, workdir, before)
+        if learn and stopped != "timeout" and worth_reflecting(stopped, turns, agent.messages):
+            from ..state.memory import MemoryStore
+            try:  # 复盘失败不影响这次的成绩；复盘花的 token 算进这次任务，和独立核验一样
+                r = await reflect(agent.messages, model, MemoryStore(build["memory_db"], scope="bench"))
+                if usage is not None:
+                    usage.add(r.usage)
+            except Exception:
+                pass
         return Result(task.id, passed, reason, turns, usage.input if usage else 0, usage.output if usage else 0,
                       round(seconds, 1), stopped, str(session_file))
     finally:
@@ -161,7 +175,7 @@ def main() -> None:
     args = p.parse_args()
     tasks = [Task.load(f) for f in sorted(Path(args.tasks_dir).glob("*.json"))]
     out = Path(args.out)
-    results = asyncio.run(run_suite(tasks, OpenAICompatModel(), out.parent / "eval-sessions", args.repeat, args.parallel))
+    results = asyncio.run(run_suite(tasks, make_model(), out.parent / "eval-sessions", args.repeat, args.parallel))
     summary = summarize(results)
     out.write_text(json.dumps({"summary": summary, "results": [asdict(r) for r in results]},
                               ensure_ascii=False, indent=1), encoding="utf-8")

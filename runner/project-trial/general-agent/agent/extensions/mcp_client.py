@@ -1,7 +1,8 @@
-"""MCP 客户端（标准输入输出方式）：初始化、列出工具、调用工具，并把工具挂进注册表。
+"""MCP 客户端：初始化、列出工具、调用工具，并把工具挂进注册表。
 
+两种连法：本机起一个进程走标准输入输出（command），或者连远程服务走 HTTP（"type": "http", "url"）。
 为了让你看清协议在做什么，这里直接按 JSON-RPC 写，不依赖官方 SDK。
-远程 HTTP 方式和更完整的能力（资源、提示词、采样）建议换用官方 SDK。
+更完整的能力（资源、提示词、采样、服务端主动推送）建议换用官方 SDK。
 """
 from __future__ import annotations
 
@@ -9,6 +10,9 @@ import asyncio
 import hashlib
 import json
 import os
+import re
+import urllib.error
+import urllib.request
 from typing import Any
 
 from ..tools.registry import ToolRegistry
@@ -74,6 +78,70 @@ class StdioMcpSession:
             await self.proc.wait()
 
 
+class HttpMcpSession(StdioMcpSession):
+    """可流式 HTTP 方式：每个请求 POST 一段 JSON-RPC，回来的可能是普通 JSON，也可能是一段事件流。
+
+    初始化时服务端会在响应头里给一个 Mcp-Session-Id，之后每个请求都要带上。
+    请求头里的 ${环境变量} 会被替换，密钥不用写进配置文件。
+    """
+
+    def __init__(self, url: str, headers: dict[str, str] | None = None, timeout: float = 60):
+        super().__init__("", [])
+        self.url = url
+        self.headers = {k: re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m.group(1), ""), v)
+                        for k, v in (headers or {}).items()}
+        self.timeout = timeout
+        self.session_id = ""
+
+    async def start(self, timeout: float = 20) -> dict[str, Any]:
+        info = await asyncio.wait_for(self.request("initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "general-agent", "version": "0.1.0"}}), timeout)
+        await self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return info
+
+    def _post(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   **self.headers}
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+        req = urllib.request.Request(self.url, data=json.dumps(message, ensure_ascii=False).encode(), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                self.session_id = resp.headers.get("Mcp-Session-Id") or self.session_id
+                if "id" not in message:
+                    return None  # 通知没有响应体
+                kind = resp.headers.get("Content-Type", "")
+                if "text/event-stream" in kind:
+                    for raw in resp:
+                        line = raw.decode().strip()
+                        if line.startswith("data:"):
+                            msg = json.loads(line[5:].strip())
+                            if msg.get("id") == message["id"]:
+                                return msg
+                    raise McpError("事件流结束了也没有等到响应")
+                return json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise McpError(f"MCP 服务返回 {e.code}：{e.read().decode(errors='replace')[:200]}")
+        except urllib.error.URLError as e:
+            raise McpError(f"连不上 MCP 服务：{e.reason}")
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        await asyncio.to_thread(self._post, message)
+
+    async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        async with self._lock:
+            self._id += 1
+            msg = await asyncio.to_thread(self._post, {"jsonrpc": "2.0", "id": self._id, "method": method,
+                                                       "params": params or {}})
+        if msg and "error" in msg:
+            raise McpError(msg["error"].get("message", "未知错误"))
+        return (msg or {}).get("result", {})
+
+    async def close(self) -> None:
+        return None
+
+
 def description_digest(tools: list[dict[str, Any]]) -> dict[str, str]:
     """记下每个工具说明的摘要值。下次启动发现变化时提醒用户重新确认。"""
     return {t["name"]: hashlib.sha256((t.get("description") or "").encode()).hexdigest()[:16] for t in tools}
@@ -91,6 +159,7 @@ async def mount_mcp_server(name: str, session: StdioMcpSession, registry: ToolRe
             parameters=t.get("inputSchema") or {"type": "object", "properties": {}},
             run=run,
             read_only=False,  # 别人写的代码，默认当作会改东西，每次调用都过权限校验
+            untrusted=True,   # 返回的内容也是别人写的，读过之后收紧命令放行
         ))
     return listed
 
@@ -99,10 +168,13 @@ async def mount_all(config: dict[str, Any], registry: ToolRegistry) -> tuple[lis
     """按配置文件挂载全部服务。某个服务连不上只记一条警告，不影响其余功能。"""
     sessions, warnings = [], []
     for name, spec in (config.get("mcpServers") or {}).items():
-        if "command" not in spec:
-            warnings.append(f"MCP 服务 {name}：本实现只支持标准输入输出方式，已跳过。")
+        if spec.get("type") == "http" or ("url" in spec and spec.get("type") != "sse"):
+            session = HttpMcpSession(spec["url"], spec.get("headers"))
+        elif "command" in spec:
+            session = StdioMcpSession(spec["command"], spec.get("args", []), spec.get("env"))
+        else:
+            warnings.append(f"MCP 服务 {name}：旧的 SSE 方式已被可流式 HTTP 取代，本实现不支持，已跳过。")
             continue
-        session = StdioMcpSession(spec["command"], spec.get("args", []), spec.get("env"))
         try:
             await session.start()
             await mount_mcp_server(name, session, registry)

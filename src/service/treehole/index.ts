@@ -39,6 +39,9 @@ import {
 import { SEED_NOTES } from './seedData';
 import { TreeholeStore } from './store';
 import { NoticeService } from '../notice';
+import { publicNickName } from '../../common/leaderboard';
+import { avatarSeedOf } from '../../common/avatar';
+import { Face } from './rules';
 
 /** 存储层与「初始内容是否已补齐」按进程共用（函数实例冷启动后只查一次）。 */
 let sharedStore: TreeholeStore | null = null;
@@ -50,7 +53,7 @@ const FEELS = ['lighter', 'same', 'stuck'];
 
 /** 求助卡片上的内容（前端照此展示；热线如实写可能占线）。 */
 export const HELP_CARD = {
-  title: '先别一个人扛着',
+  title: '想找人聊聊的话',
   lines: [
     {
       name: '全国心理援助热线',
@@ -110,7 +113,24 @@ export class TreeholeService {
       seeded = null;
       sharedStore = new TreeholeStore((sql, params) => ds.query(sql, params));
     }
-    // 树洞的回应同时进全站消息中心（铃铛），仍然匿名
+    // 署名：账号昵称（长串数字打码，和全站榜单同一套）+ 账号头像
+    sharedStore.people = async ids => {
+      const rows = (await ds.query(
+        `SELECT id, phoneNumber, nickName, avatar FROM \`user\` WHERE phoneNumber IN (${ids
+          .map(() => '?')
+          .join(',')})`,
+        ids
+      )) as any[];
+      const out = new Map<string, Face>();
+      for (const u of rows || [])
+        out.set(String(u.phoneNumber), {
+          name: publicNickName(u.nickName, u),
+          avatar: u.avatar || '',
+          avatarSeed: avatarSeedOf(u),
+        });
+      return out;
+    };
+    // 树洞的回应同时进全站消息中心（铃铛）
     if (this.noticeService)
       sharedStore.onNotify = (u, kind, noteId, text, excerpt) =>
         this.noticeService.pushTreehole(u, kind, noteId, text, excerpt);

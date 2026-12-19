@@ -9,6 +9,9 @@
 和在线试用不同的两点：
 - 命令直接在你的电脑上执行，没有沙箱。所以这里默认只放行跑测试和只读的命令，其余一律被权限校验拦下。
 - Agent 不直接改你给的目录，而是先复制一份工作副本，在副本上干活。「重置」就是重新复制一份。
+
+它干活的时候可以插话：页面把话发到 /api/say，进 Agent 的收件箱，下一轮带上（kernel/inbox.py）。
+外部脚本也可以往 /api/event 发一条事件（比如 CI 结果），同样进收件箱。两个接口都只收本机的请求。
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import queue
 import shutil
 import tempfile
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,7 +30,8 @@ from typing import Callable
 
 from ..build import build_coding_agent
 from ..kernel.permission import Rule
-from ..model import ModelClient, OpenAICompatModel
+from ..model import ModelClient
+from ..providers import make_model
 from ..types import Event, Message
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,7 +64,20 @@ def read_tree(root: Path) -> dict[str, str]:
 
 
 def public_event(event: Event) -> dict | None:
-    """内核事件转成页面事件。和在线试用用同一套格式，页面代码可以互换。"""
+    """内核事件转成页面事件。和在线试用用同一套格式，页面代码可以互换。
+    每条带上时间 t（秒）和 agent（主 Agent 为空，子任务、子 Agent 是它的编号），页面据此分泳道、画时间线。"""
+    out = _public(event)
+    if out is not None:
+        out["t"] = round(time.time(), 3)
+        agent = event.data.get("agent")
+        if agent:
+            out["agent"] = agent
+            if "id" in out:   # 几个 Agent 的工具调用编号可能撞车
+                out["id"] = f"{agent}:{out['id']}"
+    return out
+
+
+def _public(event: Event) -> dict | None:
     d = event.data
     if event.kind == "text_delta":
         return {"type": "text", "text": d["text"]}
@@ -71,6 +89,10 @@ def public_event(event: Event) -> dict | None:
         if d["denied"]:
             out["arguments"] = d.get("arguments", {})  # 被权限校验拦下的调用没有 tool_start
         return out
+    if event.kind == "injected":
+        return {"type": "injected", "notes": d["notes"]}
+    if event.kind == "verify":
+        return {"type": "verify", **d}
     return None
 
 
@@ -86,6 +108,8 @@ class Workbench:
         self.workdir = self.tmp / self.repo.name
         self.history: list[tuple[str, str]] = []
         self.agent = None  # 正在运行的那个 Agent，停止按钮用
+        self.task = ""     # 正在跑的任务
+        self.listeners: list[Callable[[str, dict], None]] = []   # 任务开始、结束时通知（桌面托盘用）
         self.reset()
 
     def reset(self) -> None:
@@ -102,25 +126,38 @@ class Workbench:
     async def run(self, task: str, emit: Callable[[dict], None]) -> dict:
         before = read_tree(self.workdir)
         agent = build_coding_agent(
-            self.model_factory(), self.workdir, headless=True, home=self.tmp, subagents=False,
+            self.model_factory(), self.workdir, headless=True, home=self.tmp, workers=True,
             rules=[Rule("run_command", p, "allow") for p in ALLOW]
-            + [Rule(t, "*", "allow") for t in ("write_file", "edit_file")],
+            + [Rule(t, "*", "allow") for t in ("write_file", "edit_file", "merge_worker")],
             max_turns=self.max_turns, on_event=lambda e: (ev := public_event(e)) and emit(ev))
         # 之前几句对话接在系统提示词后面，它才知道“刚才那个”指什么。文件的现状已经在工作副本里了
         for role, text in self.history[-6:]:
             agent.messages.append(Message(role, text[:1500]))
-        self.agent = agent
+        self.agent, self.task = agent, task
+        self._notify("start", {"task": task})
         try:
             outcome = await agent.run(task)
+        except Exception as e:
+            self._notify("done", {"task": task, "stopped": "error", "text": str(e)})
+            raise
         finally:
-            self.agent = None
+            self.agent, self.task = None, ""
         after = read_tree(self.workdir)
         self.history += [("user", task), ("assistant", outcome.text)]
+        self._notify("done", {"task": task, "stopped": outcome.stopped, "text": outcome.text,
+                              "turns": outcome.turns})
         return {"stopped": outcome.stopped, "turns": outcome.turns,
                 "input_tokens": outcome.usage.input, "output_tokens": outcome.usage.output,
                 "changed_files": [{"path": k, "before": before.get(k, ""), "after": after.get(k, "")}
                                   for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)],
                 "files": after}
+
+    def _notify(self, kind: str, data: dict) -> None:
+        for fn in self.listeners:
+            try:
+                fn(kind, data)
+            except Exception:  # 通知失败不能影响任务本身
+                pass
 
     def close(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -176,6 +213,18 @@ def make_handler(bench: Workbench):
             if path == "/api/stop":
                 if bench.agent is not None:
                     bench.agent.interrupt()
+                return self._json(200, {"ok": True})
+            if path in ("/api/say", "/api/event"):
+                text = str(req.get("text") or "").strip()[:4000]
+                agent = bench.agent
+                if not text:
+                    return self._json(400, {"error": "内容不能为空。"})
+                if agent is None:
+                    return self._json(409, {"error": "现在没有任务在运行，直接发一条新任务就行。"})
+                if path == "/api/say":
+                    agent.say(text, steer=bool(req.get("steer")))
+                else:
+                    agent.inbox.put("event", text, title=str(req.get("source") or "外部")[:40])
                 return self._json(200, {"ok": True})
             if path != "/api/run":
                 return self._json(404, {"error": "not found"})
@@ -233,7 +282,7 @@ def make_handler(bench: Workbench):
     return Handler
 
 
-def serve(repo: Path, port: int = 8765, model_factory: Callable[[], ModelClient] = OpenAICompatModel,
+def serve(repo: Path, port: int = 8765, model_factory: Callable[[], ModelClient] = make_model,
           max_turns: int = 40) -> tuple[ThreadingHTTPServer, Workbench]:
     bench = Workbench(repo, model_factory, max_turns)
     # 只监听本机回环地址：这个服务能在你的电脑上执行命令，不能暴露到局域网

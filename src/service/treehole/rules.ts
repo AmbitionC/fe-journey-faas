@@ -1,3 +1,5 @@
+import { nicknameFromSeed } from '../../common/nickname';
+
 /**
  * 校招树洞的纯规则（不碰库、不碰网络，单测直接测）。
  *
@@ -5,7 +7,7 @@
  * - 状态跟着秋招进展走，一共五个，外加一个自己写的口子（owner 2026-12-01）；
  *   每个状态带几句引导的问题，每天换一句，代替原来单独的「今晚一问」；
  * - 洞主决定评论区：quiet 关评论、hug 只收陪骂和抱抱（短）、advice 开放建议；
- * - 对外匿名（每张纸条一个花名）、后台实名（user_id 始终落库）；
+ * - 对外显示账号昵称和头像（2026-12-14 起，之前是每张纸条一个随机花名），user_id 始终落库；
  * - 可以骂，但联系方式直接拦，公司名一律换成「某厂」（匿名职场社区最常见的诉讼来源）；
  * - 危机内容分三级，关键词只是第一道，拿不准的交给模型和人工。
  */
@@ -339,6 +341,31 @@ export function aliasFor(seed: string): string {
 export function randomAlias(): string {
   return aliasFor(`${Date.now()}:${Math.random()}`);
 }
+
+// ---------- 署名 ----------
+
+/** 树洞里一个人对外的样子：名字 + 头像（avatar 列 + 默认头像种子，前端 UserAvatar 解析） */
+export interface Face {
+  name: string;
+  avatar: string;
+  avatarSeed: string;
+}
+
+/**
+ * 2026-12-14 owner：不搞匿名花名了，直接用账号的昵称和头像（真实用户的纸条和评论）。
+ * 初始纸条没有账号，用化名：按原花名稳定换成全站默认昵称那套词库里的名字和默认头像，
+ * 看起来和没改过名的普通用户一样。改版时线上还没有真实用户写过纸条或评论，没有旧内容要回避。
+ */
+export function pseudoFace(alias: string): Face {
+  const seed = `th:${alias || 'treehole'}`;
+  return { name: nicknameFromSeed(seed), avatar: '', avatarSeed: seed };
+}
+
+export const ADMIN_FACE: Face = {
+  name: '树洞管理员',
+  avatar: '',
+  avatarSeed: 'th:admin',
+};
 
 // ---------- 公司名 ----------
 

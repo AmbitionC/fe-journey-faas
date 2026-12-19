@@ -4,6 +4,7 @@ import {
   ServerlessTriggerType,
   Inject,
   Body,
+  Query,
   ALL,
 } from '@midwayjs/core';
 import { Context } from '@midwayjs/faas';
@@ -92,6 +93,62 @@ export class BootcampHTTPService {
     return { success: true, data };
   }
 
+  // ---- 一对一咨询 / 模拟面试报名（服务页约满卡片上的「报名」，2026-12-14） ----
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '一对一咨询报名：选项与我的报名',
+    functionName: 'consultInfo',
+    name: 'consultInfo',
+    path: '/bootcamp/consult/info',
+    method: 'get',
+  })
+  @NoAuth()
+  async consultInfo() {
+    const info = await resolveUserInfo(this.ctx, this.redisService);
+    const data = await this.bootcampService.consultInfo(
+      info?.userId ? String(info.userId) : undefined
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '一对一咨询报名 / 修改',
+    functionName: 'consultIntent',
+    name: 'consultIntent',
+    path: '/bootcamp/consult/intent',
+    method: 'post',
+  })
+  @NoAuth()
+  async consultIntent(@Body(ALL) body: any) {
+    const userId = await this.mustUser();
+    const data = await this.bootcampService.consultSubmit(userId, body || {});
+    this.metricsService
+      .track({
+        userId,
+        event: data.created ? 'consult_intent_submit' : 'consult_intent_update',
+        props: { source: body?.source ? String(body.source).slice(0, 64) : '' },
+      })
+      .catch(() => undefined);
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '一对一咨询报名撤回',
+    functionName: 'consultWithdraw',
+    name: 'consultWithdraw',
+    path: '/bootcamp/consult/withdraw',
+    method: 'post',
+  })
+  @NoAuth()
+  async consultWithdraw() {
+    const userId = await this.mustUser();
+    const data = await this.bootcampService.consultWithdraw(userId);
+    this.metricsService
+      .track({ userId, event: 'consult_intent_withdraw' })
+      .catch(() => undefined);
+    return { success: true, data };
+  }
+
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '冲刺营意向列表（管理后台）',
     functionName: 'bootcampAdminList',
@@ -100,9 +157,9 @@ export class BootcampHTTPService {
     method: 'get',
   })
   @NoAuth()
-  async adminList() {
+  async adminList(@Query('kind') kind?: string) {
     await assertAdmin(this.ctx, this.redisService);
-    return { success: true, data: await this.bootcampService.adminList() };
+    return { success: true, data: await this.bootcampService.adminList(kind) };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -113,9 +170,9 @@ export class BootcampHTTPService {
     method: 'get',
   })
   @NoAuth()
-  async adminStats() {
+  async adminStats(@Query('kind') kind?: string) {
     await assertAdmin(this.ctx, this.redisService);
-    return { success: true, data: await this.bootcampService.adminStats() };
+    return { success: true, data: await this.bootcampService.adminStats(kind) };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {

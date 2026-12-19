@@ -29,7 +29,9 @@ for f in general-agent/README.md general-agent-java/README.md general-agent-java
   unzip -l project-source/general-agent.zip "$f" >/dev/null || { echo "通用 Agent 的源码包里没有 $f"; exit 1; }
 done
 sync_project eval-evolve evo trial tasks
+# 可分叉的 Agent 沙箱：在线试用只跑 mini 后端（函数计算上没有 KVM），源码包是整个项目
+sync_project agent-sandbox agent_sandbox
 find "$DEST" -name __pycache__ -type d -prune -exec rm -rf {} +
 find "$DEST" -name .pytest_cache -type d -prune -exec rm -rf {} +
 git -C "$SRC" rev-parse HEAD > "$DEST/SOURCE_COMMIT"
-echo "已同步 general-agent、eval-evolve @ $(cat "$DEST/SOURCE_COMMIT")"
+echo "已同步 general-agent、eval-evolve、agent-sandbox @ $(cat "$DEST/SOURCE_COMMIT")"

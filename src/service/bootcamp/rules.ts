@@ -224,3 +224,67 @@ export function daysLeft(c: BootcampCohort, now = new Date()): number {
 export function publicCount(n: number): number | null {
   return n >= SHOW_COUNT_MIN ? n : null;
 }
+
+/**
+ * 一对一咨询 / 模拟面试的意向登记（2026-12-14 owner）：服务页上这张卡已约满，
+ * 先挂一个「报名」收意向，看有没有必要单独做这块。和冲刺营共用 bootcamp_intent 表，
+ * 用 cohort = CONSULT.slug 区分；不设截止、不对外展示人数。
+ */
+export const CONSULT = {
+  slug: 'consult-1v1',
+  name: '一对一咨询 / 模拟面试',
+} as const;
+
+export const CONSULT_OPTIONS = {
+  stage: OPTIONS.stage,
+  needs: {
+    mock: '模拟面试 + 逐题复盘',
+    resume: '简历一对一修改',
+    project: '项目把关和讲法',
+    career: '求职方向和规划',
+  },
+  budget: {
+    lt99: '每次 ¥99 以内',
+    b99_199: '每次 ¥99–199',
+    b200_399: '每次 ¥200–399',
+    gt400: '每次 ¥400 以上',
+    unknown: '先看内容再说',
+  },
+} as const;
+
+/** 一对一咨询的报名表：阶段和想要的帮助必填，价位、微信、留言选填 */
+export function cleanConsult(
+  body: IntentInput | null | undefined
+): { ok: true; value: CleanIntent } | { ok: false; error: string } {
+  const b = body || {};
+  const in_ = (g: keyof typeof CONSULT_OPTIONS, v: unknown): v is string =>
+    typeof v === 'string' &&
+    Object.prototype.hasOwnProperty.call(CONSULT_OPTIONS[g], v);
+  if (!in_('stage', b.stage)) return { ok: false, error: '请选一下你现在的阶段' };
+  const needs = Array.from(
+    new Set((Array.isArray(b.needs) ? b.needs : []).filter(n => in_('needs', n)))
+  ) as string[];
+  if (!needs.length) return { ok: false, error: '想要的帮助至少选一项' };
+  const wechat = cleanWechat(b.wechat);
+  if (wechat === 'invalid')
+    return { ok: false, error: '微信号格式不对（6–20 位，字母开头），不填就用注册手机号联系你' };
+  const note = String(b.note ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return {
+    ok: true,
+    value: {
+      plan: 'standard',
+      school: null,
+      degree: null,
+      projectBrief: null,
+      resumeLink: null,
+      wechat,
+      stage: b.stage,
+      direction: '',
+      level: '',
+      needs,
+      hours: null,
+      budget: in_('budget', b.budget) ? b.budget : null,
+      note: note || null,
+    },
+  };
+}

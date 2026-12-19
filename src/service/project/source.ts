@@ -19,6 +19,7 @@ export interface SourceProject {
 export const SOURCE_PROJECTS: Record<string, SourceProject> = {
   'general-agent': { filename: 'agent-journey-general-agent.zip' },
   'eval-evolve': { filename: 'agent-journey-eval-evolve.zip' },
+  'agent-sandbox': { filename: 'agent-journey-agent-sandbox.zip' },
 };
 
 export const SOURCE_URL_EXPIRES_SEC = 3600;

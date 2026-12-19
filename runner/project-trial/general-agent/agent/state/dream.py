@@ -12,6 +12,9 @@ import json
 import re
 import time
 
+from pathlib import Path
+
+from ..evolve.reflect import propose_skill
 from ..model import ModelClient
 from ..types import Message
 from .memory import MemoryStore
@@ -19,13 +22,17 @@ from .memory import MemoryStore
 DREAM_PROMPT = """下面是一个编程助手积累的全部长期记忆。请整理它们，只输出一个 JSON 对象：
 {"merge": [{"ids": [编号, 编号], "kind": "preference|fact|lesson", "title": "合并后的标题", "content": "合并后的正文"}],
  "delete": [{"id": 编号, "reason": "为什么可以删"}],
- "retitle": [{"id": 编号, "title": "新标题"}]}
+ "retitle": [{"id": 编号, "title": "新标题"}],
+ "promote": [{"ids": [编号, ...], "name": "英文小写短横线名字", "description": "一句话：什么任务用它", "body": "照着做的步骤，Markdown"}]}
 
 规则：
 - 说的是同一件事的合并成一条；互相矛盾的以更新时间较晚的为准，合并后的正文里写明旧说法已作废。
 - 只删这两类：记的是某次任务的进度或结果；能从代码里直接读出来的事实。拿不准就不删。
 - 标题太泛（看标题判断不了和当前任务相不相关）的改标题，正文不动。
-- 一条记忆最多出现在一个操作里。没有要做的就给空数组。"""
+- 一条记忆最多出现在 merge、delete、retitle 中的一个操作里。
+- promote：几条教训合起来已经是一套可以照着做的流程（比如「改金额相关代码」要注意的三件事），就整理成一个技能草稿。
+  promote 不改动记忆本身，被提升的编号可以同时出现在别的操作里。没有就给空数组。
+- 没有要做的就给空数组。"""
 
 
 def _plan(text: str) -> dict:
@@ -37,8 +44,9 @@ def _plan(text: str) -> dict:
     return out if isinstance(out, dict) else {}
 
 
-async def consolidate(store: MemoryStore, model: ModelClient) -> str:
-    """整理当前项目看得到的记忆，返回一份说明做了什么的报告。"""
+async def consolidate(store: MemoryStore, model: ModelClient, skills_dir: Path | None = None) -> str:
+    """整理当前项目看得到的记忆，返回一份说明做了什么的报告。
+    给了 skills_dir 时，反复出现的教训会被整理成技能草稿（放在 _proposed 下，接受之前不加载）。"""
     rows = {r[0]: r for r in store._rows()}
     if len(rows) < 2:
         return "记忆不足两条，不需要整理。"
@@ -88,6 +96,13 @@ async def consolidate(store: MemoryStore, model: ModelClient) -> str:
         db.execute("UPDATE memory SET title=? WHERE id=?", (t["title"], rid))
         report.append(f"改标题 #{rid}：{rows[rid][2]} → {t['title']}")
     db.commit()
+    for p in plan.get("promote") or []:
+        ids = p.get("ids") or []
+        if skills_dir is None or not ids or not all(isinstance(i, int) and i in rows for i in ids):
+            continue
+        path = propose_skill(skills_dir, p, f"记忆整理时由 {'、'.join(f'#{i}' for i in ids)} 归纳")
+        if path:
+            report.append(f"技能草稿 {path.parent.name}：由 {'、'.join(f'#{i}' for i in ids)} 归纳")
     if not report:
         return f"看过了 {len(rows)} 条记忆，没有需要整理的。"
     return f"整理前 {len(rows)} 条，整理后 {len(store._rows())} 条。被合并和删除的原文在归档表里，可以找回。\n" + "\n".join(report)

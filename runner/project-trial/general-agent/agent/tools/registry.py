@@ -13,8 +13,11 @@ _JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean", 
 _PY_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
 
 
-def tool(read_only: bool = False, name: str | None = None) -> Callable[[Callable], Tool]:
-    """用函数签名和文档字符串生成工具定义。文档字符串的 Args 段是各参数的说明。"""
+def tool(read_only: bool = False, name: str | None = None, untrusted: bool = False,
+         outbound: bool = False) -> Callable[[Callable], Tool]:
+    """用函数签名和文档字符串生成工具定义。文档字符串的 Args 段是各参数的说明。
+    untrusted=True 表示它返回的是外部写的内容（网页、工单、第三方服务），见 kernel/taint.py。
+    outbound=True 表示它会把本机的内容发出去，读过外部内容之后即使有放行规则也要确认。"""
 
     def wrap(fn: Callable) -> Tool:
         doc = inspect.getdoc(fn) or ""
@@ -36,7 +39,7 @@ def tool(read_only: bool = False, name: str | None = None) -> Callable[[Callable
                 required.append(pname)
         schema = {"type": "object", "properties": props, "required": required}
         return Tool(name=name or fn.__name__, description=head.strip(), parameters=schema,
-                    run=fn, read_only=read_only)
+                    run=fn, read_only=read_only, untrusted=untrusted, outbound=outbound)
 
     return wrap
 

@@ -258,12 +258,18 @@ export class BootcampStore {
   }
 
   /** 看板：分布、每日新增、状态，外加 event_log 里的页面漏斗（表不存在时留空） */
-  async stats(cohort: string, exclude: string[] = []) {
+  async stats(
+    cohort: string,
+    exclude: string[] = [],
+    opts: Partial<Record<OptionGroup, Record<string, string>>> = OPTIONS,
+    /** 页面漏斗取哪一组埋点：冲刺营 bootcamp_*，一对一咨询 consult_* */
+    eventPrefix: 'bootcamp' | 'consult' = 'bootcamp'
+  ) {
     const rows = (await this.list(cohort, exclude)).filter(r => !r.internal);
     const active = rows.filter(r => r.status !== 'withdrawn');
     const dist = (g: OptionGroup, pick: (r: (typeof rows)[0]) => string[]) => {
       const out: Record<string, number> = {};
-      for (const k of Object.keys(OPTIONS[g])) out[k] = 0;
+      for (const k of Object.keys(opts[g] || {})) out[k] = 0;
       for (const r of active) for (const v of pick(r)) if (v in out) out[v] += 1;
       return out;
     };
@@ -286,8 +292,8 @@ export class BootcampStore {
       }
       const ev = await this.q(
         `SELECT event, COUNT(*) pv, COUNT(DISTINCT userId) uv FROM event_log
-          WHERE event LIKE 'bootcamp\\_%'${ni} GROUP BY event`,
-        params
+          WHERE event LIKE ?${ni} GROUP BY event`,
+        [`${eventPrefix}\\_%`, ...params]
       );
       funnel = (ev || []).map((e: any) => ({
         event: String(e.event),

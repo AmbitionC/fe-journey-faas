@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,9 +21,13 @@ class Command:
     body: str
 
     def expand(self, arguments: str) -> str:
-        if "$ARGUMENTS" in self.body:
-            return self.body.replace("$ARGUMENTS", arguments)
-        return self.body + (f"\n\n{arguments}" if arguments else "")
+        """$ARGUMENTS 换成整段参数，$1…$9 换成按空格切开的第几个（和 Claude Code 的命令写法一致）。"""
+        positional = re.search(r"\$[1-9]", self.body) is not None
+        if "$ARGUMENTS" not in self.body and not positional:
+            return self.body + (f"\n\n{arguments}" if arguments else "")
+        args = arguments.split()
+        text = self.body.replace("$ARGUMENTS", arguments)
+        return re.sub(r"\$([1-9])", lambda m: args[int(m.group(1)) - 1] if int(m.group(1)) <= len(args) else "", text)
 
 
 def discover_commands(commands_dir: Path) -> dict[str, Command]:
