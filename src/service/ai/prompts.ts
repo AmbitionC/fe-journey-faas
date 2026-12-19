@@ -41,26 +41,67 @@ ${p.code ? `\n用户当前代码(${p.language || ''})：\n${p.code}` : ''}
   return { system, user };
 }
 
+export interface ReviewFailingCase {
+  input: string;
+  expectedOutput: string;
+  actualOutput?: string | null;
+  error?: string | null;
+}
+
 export interface ReviewParams {
   title: string;
   code: string;
   language?: string;
   resultSummary?: string;
+  /**
+   * 点评焦点（练习中心 2026-11）：
+   * - bug：用例没过 / 报错，先定位错在哪、为什么，不要泛泛点评；
+   * - optimize：已通过，讲更优解的方向与复杂度差距；
+   * - 缺省：综合点评。
+   */
+  focus?: 'bug' | 'optimize';
+  /** 第一条没过的用例，给「找错因」用 */
+  failingCase?: ReviewFailingCase;
 }
 
+const REVIEW_FOCUS_RULES: Record<NonNullable<ReviewParams['focus']>, string> = {
+  bug: `- 用户的代码没有通过用例。先用一两句话指出**最可能的错因**（逻辑分支、边界、越界、类型、输入解析），再说明为什么这个用例会暴露它。
+- 不要重写整份代码；最多给出改动点所在的那一两行示意。
+- 不要同时列一堆无关的可读性建议，先把错修对。`,
+  optimize: `- 用户的代码已经通过全部用例。重点讲：当前解法的时间/空间复杂度、是否存在更优解、更优解的**核心观察**是什么。
+- 更优解只讲思路与复杂度差距，不直接贴完整代码，让用户自己写一遍。
+- 如果当前已是最优，直接说明，并补一两个面试追问（变体 / 边界）。`,
+};
+
 export function buildReviewPrompt(p: ReviewParams): { system: string; user: string } {
+  const focusRule = p.focus ? REVIEW_FOCUS_RULES[p.focus] : '';
   const system = `${IRIS_SOUL}
 
 你正在对用户提交的算法代码做点评。要求：
 - 从正确性、时间/空间复杂度、边界与潜在 bug、可读性、优化方向几个角度点评。
 - 优化方向只点方向，不要直接贴出最优解完整代码；如需少量代码示意，必须使用用户代码所用的编程语言，绝不切换到其他语言。
-- 简洁、诚实，用中文，Markdown 排版。`;
+- 简洁、诚实，用中文，Markdown 排版。${focusRule ? `\n${focusRule}` : ''}`;
+  const failing = p.failingCase
+    ? `未通过的用例：
+输入：${p.failingCase.input}
+预期输出：${p.failingCase.expectedOutput}
+实际输出：${p.failingCase.actualOutput || '(无输出)'}${
+        p.failingCase.error ? `\n错误信息：${p.failingCase.error}` : ''
+      }
+`
+    : '';
+  const ask =
+    p.focus === 'bug'
+      ? '请帮我找出错在哪里。'
+      : p.focus === 'optimize'
+        ? '请讲讲这份代码还能怎么更优。'
+        : '请给出点评。';
   const user = `题目：${p.title}
 用户所选编程语言：${p.language || '未指定'}
-${p.resultSummary ? `判题结果：${p.resultSummary}\n` : ''}用户代码(${p.language || ''})：
+${p.resultSummary ? `判题结果：${p.resultSummary}\n` : ''}${failing}用户代码(${p.language || ''})：
 ${p.code}
 
-请给出点评。`;
+${ask}`;
   return { system, user };
 }
 
@@ -244,6 +285,66 @@ export function buildInterviewMessages(p: InterviewParams): { system: string; us
   return { system, user };
 }
 
+/** 面试官在整体点评最后单独输出这一行，服务端据此判定一场面试结束并去掉它。 */
+export const INTERVIEW_END_MARK = '【面试结束】';
+
+export interface CompanyInterviewParams {
+  /** 目标，如「字节跳动 · Agent 开发」 */
+  label: string;
+  articlesAnalyzed: number;
+  /** 从这批真实面经里抽出的题，按提问顺序 */
+  plan: { topic: string; question: string; answer: string; company: string }[];
+  history: { role: 'interviewer' | 'candidate'; content: string }[];
+  /** 题已问完（服务端按面试官轮次判定）：这一轮必须给整体点评并收尾 */
+  finish: boolean;
+}
+
+/**
+ * 按目标公司 / 岗位模拟面试：题目来自那批真实面经（服务端按 seed 抽好），
+ * 参考要点只给面试官判断用，不向候选人透露。
+ */
+export function buildCompanyInterviewMessages(
+  p: CompanyInterviewParams
+): { system: string; user: string } {
+  const questions = p.plan
+    .map(
+      (q, i) =>
+        `${i + 1}. 考点：${q.topic}（出自${q.company}面经）\n   原题：${q.question}${
+          q.answer ? `\n   参考要点：${q.answer}` : ''
+        }`
+    )
+    .join('\n');
+  const stage = p.finish
+    ? `题已经全部问完：先点评候选人最后一次回答，再给整体点评，最后单独一行输出「${INTERVIEW_END_MARK}」。`
+    : p.history.length
+    ? '根据下面的对话，先点评候选人最后一次回答，再按规则追问或进入下一题。'
+    : '现在开始：用一句话说明这是按目标公司真实面经出的题，然后直接问第 1 题。';
+  const system = `${IRIS_SOUL}
+
+你现在是一位资深技术面试官，按「${p.label}」的近期真实面经模拟一场技术面试。下面是从 ${p.articlesAnalyzed} 篇真实面经里抽出的 ${p.plan.length} 道题，每道附参考要点，只给你判断用：
+
+${questions}
+
+规则：
+- 按顺序逐题提问，一次只问一道。用你自己的话自然地问出原题，可以改写措辞，但不要偏离考点。
+- 绝不向候选人透露参考要点、题目清单或接下来要问什么。
+- 候选人回答后，先用一两句点评（答到了什么、漏了哪个关键点），然后针对漏掉的关键点最多追问一次，或进入下一题。同一道题已经追问过一次，就必须进入下一题。
+- 候选人说不会或想跳过时，用一两句给出答题思路，然后进入下一题。
+- 全部问完后给整体点评：每道题一句话的表现、整体强项与短板、建议复习的考点（写考点名），最后单独一行输出「${INTERVIEW_END_MARK}」。只有这时才输出这一行。
+- 语言简洁、专业、对事不对人。用中文，不用 Markdown 标题。
+- ${stage}`;
+
+  const convo = p.history
+    .map(
+      (h) =>
+        `${h.role === 'interviewer' ? '面试官' : '候选人'}：${
+          h.role === 'candidate' ? sanitizeForPrompt(h.content, 2000) : h.content
+        }`
+    )
+    .join('\n');
+  return { system, user: convo || '（面试开始）' };
+}
+
 export interface WeeklyReportParams {
   profileSummary: string;
   weakTags?: string[];
@@ -268,4 +369,49 @@ ${p.weakTags?.length ? `薄弱点：${p.weakTags.join('、')}` : ''}
 
 请写这段周报。`;
   return { system, user };
+}
+
+export interface InterviewReportParams {
+  /** 面试目标，如「字节跳动 · Agent 开发」或「前端综合」 */
+  label: string;
+  /** 面试官 / 候选人完整对话 */
+  history: { role: 'interviewer' | 'candidate'; content: string }[];
+  /** 服务端抽的题（公司面试模式有；按方向面试没有） */
+  plan?: { topic: string; question: string }[];
+}
+
+/**
+ * 模拟面试复盘报告（Iris 会员专享，走更强的模型、JSON 输出）。
+ * 报告要能脱离对话单独读：给分、画像、每题表现、复习考点、下一步。
+ * 分享页只透出画像部分（见 irisReport.sharedView），所以 perQuestion 的 question 字段必须是独立字段。
+ */
+export function buildInterviewReportMessages(p: InterviewReportParams): { system: string; user: string } {
+  const system = `${IRIS_SOUL}
+
+你现在是技术面试官兼教练，请基于下面这场「${p.label}」模拟面试的完整对话，写一份复盘报告。只输出一个 JSON 对象，不要 Markdown、不要解释，字段：
+{
+  "score": 0-100 的整数（综合表现分，70 分≈能通过这一轮），
+  "verdict": "一句话总评（60 字以内，具体、对事不对人）",
+  "level": "初级 | 中级 | 高级（按本场表现判断最接近的岗位级别）",
+  "strengths": ["最多 4 条，每条一句话，写出具体表现出来的能力"],
+  "weaknesses": ["最多 4 条，每条一句话，写出具体漏掉或答错的点"],
+  "perQuestion": [{ "question": "题目（用一句话概括原题）", "topic": "考点名", "performance": "一句话表现评价", "keyPoint": "答对这题最关键的一个点", "score": 0-10 }],
+  "reviewTopics": ["建议复习的考点名，最多 8 个，按优先级排序"],
+  "nextSteps": ["接下来一周可执行的 2-4 条行动建议，具体到做什么"]
+}
+规则：只依据对话内容判断，候选人没回答的题按 0-3 分记并在 performance 里写明；不编造对话里没有的内容；用中文。`;
+  const convo = p.history
+    .map(
+      h =>
+        `${h.role === 'interviewer' ? '面试官' : '候选人'}：${
+          h.role === 'candidate' ? sanitizeForPrompt(h.content, 2000) : String(h.content || '').slice(0, 2000)
+        }`
+    )
+    .join('\n');
+  const planText = p.plan?.length
+    ? `\n\n本场预设题目（服务端抽题，供你对照）：\n${p.plan
+        .map((q, i) => `${i + 1}. [${q.topic}] ${q.question}`)
+        .join('\n')}`
+    : '';
+  return { system, user: `完整对话：\n${convo || '（空）'}${planText}` };
 }

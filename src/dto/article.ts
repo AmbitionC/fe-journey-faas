@@ -1,6 +1,13 @@
 import { Rule, RuleType } from '@midwayjs/validate';
 
-const MODULE_ENUM = ['interview', 'knowledge', 'firstclass'];
+const MODULE_ENUM = [
+  'interview',
+  'knowledge',
+  'firstclass',
+  'soe',
+  'civil',
+  'project',
+];
 
 export class NavListQueryDTO {
   @Rule(
@@ -48,7 +55,7 @@ export class RecordViewDTO {
 
   @Rule(
     RuleType.string()
-      .valid(...MODULE_ENUM)
+      .valid(...MODULE_ENUM, 'algorithm')
       .required()
   )
   module: string;

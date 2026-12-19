@@ -13,7 +13,13 @@ import { UserDTO } from '../dto/user';
 import { CaptchaService } from '../service/auth/captcha';
 import { UserService } from '../service/user';
 import { EntitlementService } from '../service/entitlement';
+import { InvestDbService } from '../service/invest/db';
 import { R } from '../common/base.error.utils';
+import { recordSignupSource } from '../common/signupSite';
+import { ReferralService } from '../service/referral';
+import { clientIpFromCtx } from '../common/clientIp';
+import { NoAuth } from '../decorator/noAuth';
+import { NICKNAME_SPACE, randomNickName } from '../common/nickname';
 
 @Provide()
 export class UserHTTPService {
@@ -31,6 +37,12 @@ export class UserHTTPService {
 
   @Inject()
   redisService: RedisService;
+
+  @Inject()
+  investDb: InvestDbService;
+
+  @Inject()
+  referralService: ReferralService;
 
   /**
    * 解析当前登录用户 userId（手机号）。优先级：
@@ -69,7 +81,50 @@ export class UserHTTPService {
     const result = await this.captchaService.checkCaptcha(captchaId, captcha);
     if (!result) throw R.error('验证码错误');
     await this.guardSignupRate();
-    return await this.userService.createUser(data);
+    // 客户端传来的邀请码在建号前取出：toEntity 会把 DTO 原样落库，而 inviteCode 列是**自己的**邀请码
+    const invitedBy = String(data.inviteCode || '').trim();
+    const referralProduct = data.referralProduct;
+    delete (data as any).inviteCode;
+    delete (data as any).referralProduct;
+    const res = await this.userService.createUser(data);
+    await this.recordSignupSite(data.phoneNumber);
+    if (invitedBy && res?.success) {
+      const referral = await this.referralService.recordSignup(
+        data.phoneNumber,
+        invitedBy,
+        this.clientIp(),
+        referralProduct
+      );
+      if (referral && res.data) res.data.referral = referral;
+    }
+    return res;
+  }
+
+  private clientIp(): string {
+    return clientIpFromCtx(this.ctx);
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '我的邀请成绩（邀请码、已邀请人数、已得点数、本月计奖进度）',
+    functionName: 'userReferral',
+    name: 'userReferral',
+    path: '/user/referral',
+    method: 'get',
+  })
+  async userReferral(@Query('product') product?: string): Promise<any> {
+    const uid = await this.resolveUserId();
+    if (!uid) throw R.unauthorizedError('未登录或登录已过期');
+    const data = await this.referralService.stats(uid, product);
+    return { success: true, data };
+  }
+
+  /** 记下注册来源站点（invest / agent …，按 Origin 判，见 common/signupSite）。 */
+  private async recordSignupSite(phoneNumber?: string): Promise<void> {
+    await recordSignupSource(
+      (sql, params) => this.investDb.exec(sql, params),
+      phoneNumber,
+      this.ctx.get('origin'),
+    );
   }
 
   /**
@@ -91,8 +146,8 @@ export class UserHTTPService {
    */
   private async guardSignupRate(): Promise<void> {
     const ip =
-      this.ctx.get('x-forwarded-for')?.split(',')[0]?.trim() || this.ctx.ip || '';
-    if (!ip) return;
+      clientIpFromCtx(this.ctx);
+    if (!ip || ip === 'anonymous') return;
     const now = new Date();
     const buckets: { key: string; limit: number; ttl: number }[] = [
       { key: `signup:h:${now.toISOString().slice(0, 13)}:${ip}`, limit: 5, ttl: 3600 },
@@ -123,61 +178,22 @@ export class UserHTTPService {
     const uid = await this.resolveUserId(userId);
     if (!uid) throw R.unauthorizedError('未登录或登录已过期');
     const res = await this.userService.getUserById(uid);
-    // 管理员视角开关（/user/roleView）：展示角色跟随当前会话（会话 role 可能被切成
-    // user），realRole 供前端渲染切换入口；会话读取失败不影响资料返回。
-    if (res?.success && res.data) {
-      try {
-        const token =
-          this.ctx.header?.token ||
-          String(this.ctx.header?.authorization || '').replace('Bearer ', '');
-        const raw = token ? await this.redisService.get(`token:${token}`) : null;
-        if (raw) {
-          const sess = JSON.parse(raw);
-          if (sess?.role) res.data.role = sess.role;
-          res.data.realRole = sess?.realRole || sess?.role || res.data.role;
-        }
-      } catch {
-        // 忽略：无会话视角信息时按库内角色返回
-      }
-      if (!res.data.realRole) res.data.realRole = res.data.role;
-    }
     return res;
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
-    description: '管理员视角切换（测试用）：只改当前登录会话的角色',
-    functionName: 'roleView',
-    name: 'roleView',
-    path: '/user/roleView',
-    method: 'post',
+    description: '随机昵称建议（注册引导 / 设置页「换一个」）：词库组合，纯计算不落库',
+    functionName: 'nicknameSuggest',
+    name: 'nicknameSuggest',
+    path: '/user/nicknameSuggest',
+    method: 'get',
   })
-  async roleView(@Body(ALL) body: { view?: string }): Promise<any> {
-    // 只改「当前这个 token 的会话」：库里 role 不动，登出重登自然恢复管理员本色。
-    // 权限依据 realRole（首次切换时由会话 role=admin 背书），普通用户拿不到 admin。
-    const token =
-      this.ctx.header?.token ||
-      String(this.ctx.header?.authorization || '').replace('Bearer ', '');
-    if (!token) throw R.unauthorizedError('未登录');
-    const key = `token:${token}`;
-    const raw = await this.redisService.get(key);
-    if (!raw) throw R.unauthorizedError('登录已过期');
-    const sess = JSON.parse(raw);
-    if ((sess.realRole || sess.role) !== 'admin') {
-      throw R.forbiddenError('仅管理员可切换视角');
-    }
-    const view = body?.view === 'user' ? 'user' : 'admin';
-    const next = { ...sess, role: view, realRole: 'admin' };
-    const ttl = await this.redisService.ttl(key);
-    if (ttl && ttl > 0) {
-      await this.redisService
-        .multi()
-        .set(key, JSON.stringify(next))
-        .expire(key, ttl)
-        .exec();
-    } else {
-      await this.redisService.set(key, JSON.stringify(next));
-    }
-    return { success: true, data: { role: view, realRole: 'admin' } };
+  @NoAuth()
+  async nicknameSuggest(@Query('count') count?: string): Promise<any> {
+    const n = Math.min(Math.max(parseInt(String(count || '1'), 10) || 1, 1), 6);
+    const list = new Set<string>();
+    while (list.size < n) list.add(randomNickName());
+    return { success: true, data: { list: [...list], space: NICKNAME_SPACE } };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -197,6 +213,19 @@ export class UserHTTPService {
     if (!userId) throw R.unauthorizedError('请先登录');
     const { nickName, avatar } = data;
     return await this.userService.updateUser(userId, { nickName, avatar });
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '上传头像（前端已裁剪压缩，body: { dataBase64 }）',
+    functionName: 'uploadUserAvatar',
+    name: 'uploadUserAvatar',
+    path: '/user/avatar/upload',
+    method: 'post',
+  })
+  async uploadUserAvatar(@Body(ALL) body: { dataBase64?: string }): Promise<any> {
+    const userId = await this.resolveUserId();
+    if (!userId) throw R.unauthorizedError('请先登录');
+    return await this.userService.uploadAvatar(userId, body?.dataBase64);
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {

@@ -12,9 +12,16 @@ import { Context } from '@midwayjs/faas';
 import { RedisService } from '@midwayjs/redis';
 import { GrowthService } from '../service/growth';
 import { MetricsService } from '../service/metrics';
+import { TreeholeService } from '../service/treehole';
+import { BootcampService } from '../service/bootcamp';
 import { NoAuth } from '../decorator/noAuth';
 import { resolveUserInfo, assertAdmin } from '../common/admin.guard';
 import { R } from '../common/base.error.utils';
+import { verifyGithubOidc } from '../common/githubOidc';
+
+/** 允许凭 GitHub Actions 身份令牌拉聚合导出的仓库和受众（每周用量盘点的定时任务） */
+const EXPORT_OIDC_AUDIENCE = 'agent-journey-usage-report';
+const EXPORT_OIDC_REPOSITORIES = ['ambitionc/agent-journey-projects'];
 
 /**
  * 增长复盘系统接口（全部需管理端登录态）。
@@ -33,6 +40,12 @@ export class GrowthHTTPService {
 
   @Inject()
   metricsService: MetricsService;
+
+  @Inject()
+  treeholeService: TreeholeService;
+
+  @Inject()
+  bootcampService: BootcampService;
 
   @Config('syncSecret')
   syncSecret: string;
@@ -58,9 +71,33 @@ export class GrowthHTTPService {
   ): Promise<any> {
     // 与 /content/sync 同一套密钥头：免登录、无验证码、无 token 过期，
     // 便于外部（如 AI 助手/脚本）一次拉全复盘所需数据。仅返回聚合数字，不含任何个人信息。
+    // 2026-12-02 起管理员登录态也可以导出（同为只读聚合）：
+    // 复盘的 Agent 在 owner 已登录的浏览器里就能拉全量，不必再找密钥。
     const secret = this.ctx.headers['x-sync-secret'];
+    // 2026-12-14 起第三种：私有仓库 agent-journey-projects 的工作流带 GitHub 签发的身份令牌来拉，
+    // 这边验签并核对仓库名，不用再往那个仓库复制一份密钥。
     if (!this.syncSecret || secret !== this.syncSecret) {
-      throw R.unauthorizedError('导出需要有效的 x-sync-secret');
+      const bearer = /^Bearer\s+(\S+)$/i.exec(String(this.ctx.headers['x-github-oidc'] || ''))?.[1];
+      let viaOidc = false;
+      if (bearer) {
+        try {
+          await verifyGithubOidc(bearer, {
+            audience: EXPORT_OIDC_AUDIENCE,
+            repositories: EXPORT_OIDC_REPOSITORIES,
+          });
+          viaOidc = true;
+        } catch (err: any) {
+          // 原因写进返回，方便在工作流日志里排查；不含令牌内容
+          throw R.unauthorizedError(`GitHub 身份令牌没通过校验：${err?.message || '未知原因'}`);
+        }
+      }
+      if (!viaOidc) {
+        try {
+          await assertAdmin(this.ctx, this.redisService);
+        } catch {
+          throw R.unauthorizedError('导出需要有效的 x-sync-secret 或管理员登录');
+        }
+      }
     }
     const days = Number(query?.days) > 0 ? Number(query.days) : 7;
     // 可选：本次导出额外排除的账号（手机号，逗号分隔），与 config 的
@@ -78,12 +115,19 @@ export class GrowthHTTPService {
       daily,
       signupAudit,
       aiUsage,
+      trialUsage,
+      paidBySku,
       events,
       selfReported,
       manuallyVerifiedPdf,
       unverifiedSelfReportedPdf,
       legacyPaidPdf,
       topPaths,
+      landingSources,
+      serviceModalOpens,
+      skill,
+      eventBreakdown,
+      referral,
     ] = await Promise.all([
         this.metricsService.overview(excludeUsers).catch(() => null),
         this.growthService.overview(excludeUsers).catch(() => null),
@@ -93,6 +137,8 @@ export class GrowthHTTPService {
         this.growthService.daily(days, excludeUsers).catch(() => null),
         this.growthService.signupAudit(days, excludeUsers).catch(() => null),
         this.growthService.aiUsage(days, excludeUsers).catch(() => null),
+        this.growthService.trialUsage(days, excludeUsers).catch(() => null),
+        this.growthService.paidBySku(days, excludeUsers).catch(() => null),
         // 全量事件计数（非白名单）。channels 只统计 CONVERSION_EVENTS 里的那几个，
         // 2026-09-20 复盘就卡在这上面：上周立的判据是「iris_quota_cta_click ≥ 1」，
         // 而这个新埋点不在白名单里，导出里根本看不到它，自己定的判据自己验不了。
@@ -103,7 +149,35 @@ export class GrowthHTTPService {
         this.growthService.unverifiedSelfReportedPdfOrders(days, excludeUsers).catch(() => null),
         this.growthService.legacyPaidPdfOrders(days, excludeUsers).catch(() => null),
         this.growthService.topPaths(days, excludeUsers).catch(() => null),
+        this.growthService.landingSources(days, excludeUsers).catch(() => null),
+        this.growthService.serviceModalOpens(days, excludeUsers).catch(() => null),
+        this.growthService.skillSummary(days, excludeUsers).catch(() => null),
+        this.growthService.eventBreakdown(days, excludeUsers).catch(() => null),
+        this.growthService.referralSummary(days, excludeUsers).catch(() => null),
       ]);
+    // 2026-12-14 owner 问「树洞真的有人用吗、冲刺营有人报名吗」：两个板块的管理看板数字一并导出，
+    // 都是聚合计数（已排除内部账号和树洞初始纸条），不含手机号和正文，云端复盘不用再进管理后台。
+    const pickCounts = ({ total, active, withdrawn, byStatus, byDay, funnel }: any) => ({
+      total,
+      active,
+      withdrawn,
+      byStatus,
+      byDay,
+      funnel,
+    });
+    const [treehole, bootcamp, consult] = await Promise.all([
+      Promise.resolve()
+        .then(() => this.treeholeService.adminStats(days))
+        .catch(() => null),
+      Promise.resolve()
+        .then(() => this.bootcampService.adminStats())
+        .then(pickCounts)
+        .catch(() => null),
+      Promise.resolve()
+        .then(() => this.bootcampService.adminStats('consult'))
+        .then(pickCounts)
+        .catch(() => null),
+    ]);
     return {
       success: true,
       data: {
@@ -118,14 +192,32 @@ export class GrowthHTTPService {
         daily,
         signupAudit,
         aiUsage,
+        trialUsage,
+        paidBySku,
         events,
         selfReported,
         manuallyVerifiedPdf,
         unverifiedSelfReportedPdf,
         legacyPaidPdf,
         topPaths,
+        landingSources,
+        serviceModalOpens,
+        skill,
+        eventBreakdown,
+        referral,
+        sections: { treehole, bootcamp, consult },
       },
     };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '邀请裂变漏斗（管理员只读，只出计数与脱敏邀请人）',
+    functionName: 'growthReferral', name: 'growthReferral', path: '/growth/referral', method: 'get',
+  })
+  async referral(@Query(ALL) query: { days?: number }) {
+    await assertAdmin(this.ctx, this.redisService);
+    const days = Math.min(Math.max(Number(query?.days) || 30, 1), 180);
+    return { success: true, data: await this.growthService.referralSummary(days) };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -148,6 +240,27 @@ export class GrowthHTTPService {
   async pdfSales(@Query(ALL) query: { days?: number }) {
     await assertAdmin(this.ctx, this.redisService);
     return { success: true, data: await this.growthService.pdfSales(Number(query?.days)) };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '非会员限看 N 篇影响评估（管理员只读，只出计数）',
+    functionName: 'growthReadingQuota', name: 'growthReadingQuota', path: '/growth/reading-quota', method: 'get',
+  })
+  async readingQuota(@Query(ALL) query: { days?: number; quota?: number }) {
+    await assertAdmin(this.ctx, this.redisService);
+    const days = Math.min(Math.max(Number(query?.days) || 90, 1), 365);
+    const quota = Math.min(Math.max(Number(query?.quota) || 5, 1), 100);
+    return { success: true, data: await this.growthService.readingQuotaImpact(days, quota) };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '题卡使用情况：按模块和知识点文章统计打开与答题人数（管理员只读，只出计数）',
+    functionName: 'growthPractice', name: 'growthPractice', path: '/growth/practice', method: 'get',
+  })
+  async practice(@Query(ALL) query: { days?: number }) {
+    await assertAdmin(this.ctx, this.redisService);
+    const days = Math.min(Math.max(Number(query?.days) || 14, 1), 90);
+    return { success: true, data: await this.growthService.practiceSummary(days) };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {

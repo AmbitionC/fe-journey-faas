@@ -1,4 +1,4 @@
-import { Provide, Config, httpError } from '@midwayjs/core';
+import { Provide, Config, Inject, httpError } from '@midwayjs/core';
 import { InjectEntityModel } from '@midwayjs/typeorm';
 import { Repository } from 'typeorm';
 import { UserEntity } from '../../entity/user';
@@ -9,12 +9,105 @@ import { AiUsageLogEntity } from '../../entity/aiUsageLog';
 import { GrowthStatEntity } from '../../entity/growthStat';
 import { GrowthReviewEntity } from '../../entity/growthReview';
 import { buildPdfSalesReport, pdfSalesWindow } from './pdfSales';
+import { InvestDbService } from '../invest/db';
+import { skillSummary } from './skillSummary';
+import { referralSummary } from './referralSummary';
+import { findSku } from '../../mcp/billing';
+import { ArticleViewLogEntity } from '../../entity/articleViewLog';
+import { EntitlementService } from '../entitlement';
+import { BOT_UA, ReadingRow, readerKind, summarizeReading } from './readingQuota';
+import { isSystemNickName } from '../../common/nickname';
 
 /** 高价 SKU 的订单类型（order.type）；破冰 SKU = pdf + 书籍订单 */
 const HIGH_VALUE_ORDER_TYPES = ['member', 'consult'];
 
 /** 主统计按有效资料自报及历史 paid；人工核实是子集，不增减主统计。 */
 const ORDER_REVENUE_CONDITION = "(o.status = 'paid' OR (o.type = 'pdf' AND o.status = 'self_reported'))";
+
+/**
+ * 项目实战在线试用的用量汇总。**同样是脱敏边界**：导出免登录，所以按人只出
+ * 名次和占比，不出任何用户标识；输入行里的 userId 只用来分组。
+ */
+export function summarizeTrialUsage(
+  rows: { userId?: string | null; event?: string; props?: any; day?: string }[]
+) {
+  const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const projects: Record<string, { project: string; runs: number; tokens: number; seconds: number; users: Set<string>; stopped: Record<string, number> }> = {};
+  const scenarios: Record<string, { scenario: string; runs: number; tokens: number }> = {};
+  const denied: Record<string, number> = {};
+  const perUser: Record<string, { runs: number; tokens: number; denied: number }> = {};
+  const perDay: Record<string, number> = {};
+  let runs = 0;
+  let tokens = 0;
+  for (const r of rows || []) {
+    const props = typeof r?.props === 'string' ? safeJson(r.props) : r?.props || {};
+    const uid = String(r?.userId ?? '');
+    const u = (perUser[uid] = perUser[uid] || { runs: 0, tokens: 0, denied: 0 });
+    const project = String(props.project || '(未知)').slice(0, 32);
+    if (r?.event === 'project_trial_denied') {
+      const key = `${project}:${String(props.reason || 'unknown').slice(0, 24)}`;
+      denied[key] = (denied[key] || 0) + 1;
+      u.denied += 1;
+      continue;
+    }
+    if (r?.event !== 'project_trial_run') continue;
+    const t = num(props.inputTokens) + num(props.outputTokens);
+    const p = (projects[project] = projects[project] || { project, runs: 0, tokens: 0, seconds: 0, users: new Set(), stopped: {} });
+    p.runs += 1;
+    p.tokens += t;
+    p.seconds += num(props.seconds);
+    p.users.add(uid);
+    const stopped = String(props.stopped || 'unknown').slice(0, 32);
+    p.stopped[stopped] = (p.stopped[stopped] || 0) + 1;
+    const sk = `${project}:${String(props.scenario || '(未知)').slice(0, 32)}`;
+    const sc = (scenarios[sk] = scenarios[sk] || { scenario: sk, runs: 0, tokens: 0 });
+    sc.runs += 1;
+    sc.tokens += t;
+    u.runs += 1;
+    u.tokens += t;
+    runs += 1;
+    tokens += t;
+    if (r.day) perDay[r.day] = (perDay[r.day] || 0) + t;
+  }
+  const users = Object.values(perUser);
+  const topUsers = users
+    .filter((u) => u.runs > 0 || u.denied > 0)
+    .sort((a, b) => b.tokens - a.tokens || b.denied - a.denied)
+    .slice(0, 5)
+    .map((u, i) => ({
+      rank: i + 1,
+      runs: u.runs,
+      tokens: u.tokens,
+      share: tokens ? Math.round((u.tokens / tokens) * 1000) / 10 : 0,
+      denied: u.denied,
+    }));
+  return {
+    runs,
+    tokens,
+    users: users.filter((u) => u.runs > 0).length,
+    byProject: Object.values(projects)
+      .sort((a, b) => b.tokens - a.tokens)
+      .map((p) => ({
+        project: p.project, runs: p.runs, tokens: p.tokens, users: p.users.size,
+        avgTokens: p.runs ? Math.round(p.tokens / p.runs) : 0,
+        avgSeconds: p.runs ? Math.round(p.seconds / p.runs) : 0,
+        stopped: p.stopped,
+      })),
+    byScenario: Object.values(scenarios).sort((a, b) => b.tokens - a.tokens),
+    denied,
+    topUsers,
+    peakDayTokens: Math.max(0, ...Object.values(perDay)),
+    byDay: perDay,
+  };
+}
+
+function safeJson(s: string): any {
+  try {
+    return JSON.parse(s) || {};
+  } catch {
+    return {};
+  }
+}
 
 /**
  * AI 用量按「谁在花」归类。**这是一道脱敏边界，不是格式化**：
@@ -61,6 +154,97 @@ export function classifyAiSubjects(
   return { bySubject: [human, system], systemIds };
 }
 
+/** 爬虫 UA 的 SQL 判据（访问质量与进站来源共用，改一处即两处一致）。只做模式匹配、不落 UA 原文。 */
+const BOT_UA_SQL =
+  "LOWER(COALESCE(e.ua, '')) REGEXP 'bot|spider|crawl|slurp|headless|python-requests|curl/|wget|scrapy|http-client'";
+
+/**
+ * 进站来源的展示名。**这也是一道脱敏边界**：`ref` 来自免登录的 /event/track，
+ * 任何人都能塞任意字符串进来，而复盘导出又是免登录的。所以只放行「主机名长相」
+ * （小写字母数字连字符、至少一个点、≤64 字符、不含 7 位以上连续数字），
+ * 其余一律归「(其他)」；空值是「(无来源)」——直接打开、书签、微信内打开多半如此。
+ */
+export function landingSourceLabel(raw?: string | null): string {
+  const host = String(raw ?? '').trim().toLowerCase().replace(/^www\./, '');
+  if (!host) return '(无来源)';
+  const isHost =
+    host.length <= 64 &&
+    /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host) &&
+    !/\d{7,}/.test(host);
+  return isHost ? host : '(其他)';
+}
+
+/**
+ * 注册按站点计数（2026-10-25）。invest-journey 与本站共用 user 表，注册来源由 /user/create
+ * 按 Origin 记进 invest 库 user_signup_source（见 common/signupSite，2026-10-23 起）。
+ * 没有来源记录的（10/23 之前注册，或那次写入失败）归 unrecorded；未知站点值归 other。只出计数。
+ */
+export function countSignupSites(
+  ids: string[],
+  rows: { id?: string | null; site?: string | null }[]
+): Record<'agent' | 'invest' | 'preview' | 'local' | 'other' | 'unrecorded', number> {
+  const out = { agent: 0, invest: 0, preview: 0, local: 0, other: 0, unrecorded: 0 };
+  const siteOf = new Map<string, string>();
+  for (const r of rows || []) if (r?.id) siteOf.set(String(r.id), String(r.site || ''));
+  for (const id of new Set(ids)) {
+    if (!siteOf.has(id)) { out.unrecorded += 1; continue; }
+    const site = siteOf.get(id) as string;
+    if (site === 'agent' || site === 'invest' || site === 'preview' || site === 'local') out[site] += 1;
+    else out.other += 1;
+  }
+  return out;
+}
+
+/**
+ * 需要按属性拆开看的埋点（2026-11-01）。events 只给总数，而有些问题只有拆开才答得上：
+ * 白屏是发版后旧分包失效（stale）还是网络（network）；提示卡是不是分包错误；Skill 入口是从哪个位置点进来的。
+ * 只拆这里列出的（事件, 属性），值也只放行短标识长相（见 propValueLabel）——props 来自免登录的 /event/track。
+ */
+/** 题卡试点看的事件：打开带题文章 → 答选择题 / 跳到题目 / 看主观题参考答案 / 问 Iris。 */
+export const PRACTICE_SUMMARY_EVENTS = [
+  'practice_view',
+  'practice_answer',
+  'practice_jump',
+  'practice_open_reveal',
+  'practice_essay_iris',
+  'practice_ask_iris',
+];
+
+export const EVENT_PROP_BREAKDOWN: [string, string, [string, string]?][] = [
+  ['chunk_reload', 'kind'],
+  ['app_error_card', 'chunk'],
+  ['app_error_card', 'kind'],
+  // 只看渲染错误（不是分包失败）发生在哪个页面——那是改版代码的 bug，要能定位
+  ['app_error_card', 'path', ['kind', 'render']],
+  // 渲染错误的报错签名（前端压成 ≤32 位短标识，2026-12-10）：只有路径时查不出是哪条报错
+  ['app_error_card', 'sig', ['kind', 'render']],
+  ['home_cta_click', 'cta'],
+  ['home_cta_click', 'placement'],
+  ['skill_entry_click', 'placement'],
+  // 会员下单漏斗（2026-12-02）：哪个入口点的开通、卡在哪（未登录 / 缺货 / 报错）、登录后续上了几单
+  ['member_cta', 'source'],
+  ['member_buy_blocked', 'reason'],
+  ['member_buy_resume', 'sku'],
+  ['pending_order_bar_click', 'sku'],
+  // 微信内打开（前端统一带 wx=1）：看会员页、开通、下单里各有多少人在微信里
+  ['page_view', 'wx'],
+  ['membership_view', 'wx'],
+  ['member_cta', 'wx'],
+  ['member_order_create', 'wx'],
+];
+
+/**
+ * 属性值的展示名：缺失为「(无)」，短标识（字母数字下划线连字符，≤32）原样，其余一律「(其他)」。
+ * 属性是 path 时放行站内路径长相（/ 开头，≤80）。
+ */
+export function propValueLabel(raw?: string | null, prop?: string): string {
+  if (raw == null || raw === '' || raw === 'null') return '(无)';
+  const v = String(raw);
+  const ok =
+    prop === 'path' ? /^\/[A-Za-z0-9/_.-]{0,80}$/.test(v) : /^[A-Za-z0-9_-]{1,32}$/.test(v);
+  return ok && !/\d{7,}/.test(v) ? v : '(其他)';
+}
+
 /**
  * 增长复盘系统（数据口径见 front-end-journey 仓库 docs/growth-review-playbook.md）。
  * 漏斗四层：访问(uv) → 注册 → 破冰付费(pdf/书) → 高价付费(会员/咨询)。
@@ -68,6 +252,15 @@ export function classifyAiSubjects(
  */
 @Provide()
 export class GrowthService {
+  @Inject()
+  investDb: InvestDbService;
+
+  @Inject()
+  entitlementService: EntitlementService;
+
+  @InjectEntityModel(ArticleViewLogEntity)
+  viewLogModel: Repository<ArticleViewLogEntity>;
+
   @InjectEntityModel(UserEntity)
   userModel: Repository<UserEntity>;
 
@@ -144,7 +337,121 @@ export class GrowthService {
       byType[r.type] = { count: Number(r.count), amount: Number(r.amount || 0) };
     }
     byType.book = { count: Number(book?.count || 0), amount: Number(book?.amount || 0) };
+    // 会员 / 加油包（两站共用的 mcp_order，支付宝到账或管理员确认后 status=paid）
+    const mcp = await this.mcpPaid(since, until).catch(() => null);
+    if (mcp) {
+      byType.mcp_plan = mcp.plan;
+      byType.mcp_pack = mcp.pack;
+    }
     return byType;
+  }
+
+  /**
+   * mcp_order 已到账订单的过滤条件（会员月卡/年卡 = plan，加油包 = pack）。
+   * 排除 1 分钱收款测试单、管理员自己下的单和内部账号（GROWTH_INTERNAL_USER_IDS 按手机号）。
+   * 「今天」按库自己的时钟（paid_at 由 NOW() 写入），避免函数与库时区不一致。
+   * mcp_order.user_id 是登录态里的 userId（即手机号），关联 user 表要两种都认（同 #166 付费用户视图），
+   * 只按 u.id 关联时一行都对不上，管理员 / 内部账号的排除等于没做（2026-11-08 复盘发现）。
+   */
+  private mcpWhere(since: Date | 'today', until?: Date) {
+    const ex = this.excludedUserIds();
+    const params: any[] = since === 'today' ? [] : [since];
+    let w = `m.status = 'paid' AND m.sku <> 'pay_test' AND ${
+      since === 'today' ? 'm.paid_at >= CURDATE()' : 'm.paid_at >= ?'
+    } AND (u.role IS NULL OR u.role <> 'admin')`;
+    if (until) {
+      w += ' AND m.paid_at < ?';
+      params.push(until);
+    }
+    if (ex.length) {
+      w += ` AND (u.phoneNumber IS NULL OR u.phoneNumber NOT IN (${ex.map(() => '?').join(',')}))`;
+      params.push(...ex);
+    }
+    return { w, params };
+  }
+
+  private async mcpPaid(since: Date | 'today', until?: Date) {
+    const { w, params } = this.mcpWhere(since, until);
+    const rows: any[] = await this.orderModel.manager.query(
+      `SELECT m.sku, COUNT(*) n, COALESCE(SUM(m.amount_cents),0) cents
+         FROM mcp_order m LEFT JOIN \`user\` u ON (u.id = m.user_id OR u.phoneNumber = m.user_id)
+        WHERE ${w} GROUP BY m.sku`,
+      params
+    );
+    const out = { plan: { count: 0, amount: 0 }, pack: { count: 0, amount: 0 } };
+    for (const r of rows) {
+      const k = findSku(String(r.sku))?.kind === 'plan' ? 'plan' : 'pack';
+      out[k].count += Number(r.n);
+      out[k].amount = Number((out[k].amount + Number(r.cents) / 100).toFixed(2));
+    }
+    return out;
+  }
+
+  /**
+   * 近 N 天已到账的会员 / 加油包，按商品和到账日期汇总（只有数量和金额，不含订单号、账号）。
+   * 起因（2026-12-14）：用量盘点只看了旧 order 表的漏斗，把支付宝会员单漏了，报成「付费 0」。
+   * mcp_order 不记订单来自哪个站，sites 按商品的售卖范围给：半年通行证只在 Agent Journey 卖，
+   * 会员半年卡只在 Invest 卖，月卡两边都卖（分不出来）。
+   */
+  async paidBySku(days = 7, exclude?: string[]) {
+    void exclude; // 内部账号的排除走 mcpWhere（配置名单 + 管理员），与收款流水同口径
+    const since = new Date(Date.now() - days * 86400000);
+    const { w, params } = this.mcpWhere(since);
+    const rows: any[] = await this.orderModel.manager.query(
+      `SELECT m.sku, DATE_FORMAT(m.paid_at, '%Y-%m-%d') d, COUNT(*) n, COALESCE(SUM(m.amount_cents),0) cents
+         FROM mcp_order m LEFT JOIN \`user\` u ON (u.id = m.user_id OR u.phoneNumber = m.user_id)
+        WHERE ${w} GROUP BY m.sku, d ORDER BY d`,
+      params
+    );
+    const bySku = new Map<string, any>();
+    for (const r of rows) {
+      const sku = String(r.sku);
+      const def = findSku(sku);
+      const it =
+        bySku.get(sku) ||
+        bySku
+          .set(sku, {
+            sku,
+            name: def?.name || sku,
+            kind: def?.kind === 'plan' ? 'plan' : 'pack',
+            sites: def?.products || ['agent', 'invest'],
+            count: 0,
+            amount: 0,
+            byDay: {} as Record<string, number>,
+          })
+          .get(sku);
+      it.count += Number(r.n);
+      it.amount = Number((it.amount + Number(r.cents) / 100).toFixed(2));
+      it.byDay[String(r.d)] = (it.byDay[String(r.d)] || 0) + Number(r.n);
+    }
+    return [...bySku.values()];
+  }
+
+  /** 收款流水：最近 N 笔会员/加油包到账 + 今日合计，给个人看板「副业经营」实时展示。 */
+  async recentPayments(limit = 10) {
+    const { w, params } = this.mcpWhere(new Date('2000-01-01'));
+    const rows: any[] = await this.orderModel.manager.query(
+      `SELECT m.order_no, m.sku, m.amount_cents, m.paid_at, m.handled_by
+         FROM mcp_order m LEFT JOIN \`user\` u ON (u.id = m.user_id OR u.phoneNumber = m.user_id)
+        WHERE ${w} ORDER BY m.paid_at DESC LIMIT ?`,
+      [...params, Math.min(50, Math.max(1, limit))]
+    );
+    const today = await this.mcpPaid('today').catch(() => null);
+    return {
+      today: today
+        ? {
+            count: today.plan.count + today.pack.count,
+            amount: Number((today.plan.amount + today.pack.amount).toFixed(2)),
+          }
+        : null,
+      recent: rows.map(r => ({
+        orderNo: r.order_no,
+        name: findSku(String(r.sku))?.name || r.sku,
+        amount: Number(r.amount_cents) / 100,
+        paidAt: r.paid_at,
+        via: String(r.handled_by || '').startsWith('alipay:') ? 'alipay' : 'manual',
+      })),
+    };
   }
 
   /**
@@ -264,7 +571,7 @@ export class GrowthService {
         .select('e.ip', 'ip')
         .addSelect('COUNT(*)', 'hits')
         .addSelect(
-          "MAX(CASE WHEN LOWER(COALESCE(e.ua, '')) REGEXP 'bot|spider|crawl|slurp|headless|python-requests|curl/|wget|scrapy|http-client' THEN 1 ELSE 0 END)",
+          `MAX(CASE WHEN ${BOT_UA_SQL} THEN 1 ELSE 0 END)`,
           'bot'
         )
         .where("e.event = 'page_view'")
@@ -286,13 +593,18 @@ export class GrowthService {
       (byType.pdf?.count || 0) + (byType.book?.count || 0);
     const icebreakerAmount =
       (byType.pdf?.amount || 0) + (byType.book?.amount || 0);
-    const highValue = HIGH_VALUE_ORDER_TYPES.reduce(
-      (s, t) => s + (byType[t]?.count || 0),
-      0
+    // 支付宝会员单在 mcp_order 里，旧 order 表看不到；只在 Invest 卖的商品不算进本站漏斗。
+    const mcpPlans = ((await this.paidBySku(days, exclude).catch(() => [])) as any[]).filter(
+      p => p.kind === 'plan' && p.sites.includes('agent')
     );
-    const highValueAmount = HIGH_VALUE_ORDER_TYPES.reduce(
-      (s, t) => s + (byType[t]?.amount || 0),
-      0
+    const highValue =
+      HIGH_VALUE_ORDER_TYPES.reduce((s, t) => s + (byType[t]?.count || 0), 0) +
+      mcpPlans.reduce((s, p) => s + p.count, 0);
+    const highValueAmount = Number(
+      (
+        HIGH_VALUE_ORDER_TYPES.reduce((s, t) => s + (byType[t]?.amount || 0), 0) +
+        mcpPlans.reduce((s, p) => s + p.amount, 0)
+      ).toFixed(2)
     );
 
     const rate = (a: number, b: number) =>
@@ -373,8 +685,8 @@ export class GrowthService {
     for (const r of rows) {
       dayMap[r.day] = (dayMap[r.day] || 0) + 1;
       minuteMap[r.minute] = (minuteMap[r.minute] || 0) + 1;
-      // 前端注册框昵称留空时自动生成「用户_HHMMSS」
-      if (/^用户_\d{6}$/.test(String(r.nickName || ''))) autoNickname += 1;
+      // 沿用系统默认昵称（旧「用户_HHMMSS」或 11/30 起的词库名）
+      if (isSystemNickName(r.nickName)) autoNickname += 1;
     }
     const byDay = Object.keys(dayMap)
       .sort()
@@ -408,6 +720,8 @@ export class GrowthService {
     ]);
     const alive = new Set<string>([...eventUsers, ...aiUsers]);
 
+    const bySite = await this.signupSites(ids);
+
     let signupSuccessEvents = 0;
     try {
       const qb = this.eventLogModel
@@ -437,7 +751,26 @@ export class GrowthService {
       signupSuccessEvents,
       notFromThisFrontend: Math.max(0, signups - signupSuccessEvents),
       autoNickname,
+      // 按注册站点拆分（见 countSignupSites）；查不到 invest 库时为 null，不伪造为零
+      bySite,
     };
+  }
+
+  /** 查 invest 库的注册来源（3 秒放弃，失败返回 null，不拖慢也不打断导出）。 */
+  private async signupSites(ids: string[]) {
+    if (!ids.length) return countSignupSites([], []);
+    try {
+      const rows = await Promise.race([
+        this.investDb.q(
+          `SELECT user_id AS id, site FROM user_signup_source WHERE user_id IN (${ids.map(() => '?').join(',')})`,
+          ids
+        ),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000)),
+      ]);
+      return countSignupSites(ids, rows as any[]);
+    } catch {
+      return null;
+    }
   }
 
 
@@ -503,6 +836,37 @@ export class GrowthService {
         })),
         bySubject,
         systemIds: systemIds.slice(0, 20),
+      };
+    } catch {
+      return { days, error: 'query_failed' };
+    }
+  }
+
+
+  /** 项目实战在线试用用量（按项目、场景、拒绝原因；按人只出名次与占比）。 */
+  async trialUsage(days = 7, exclude?: string[]) {
+    const since = new Date(Date.now() - days * 86400000);
+    const ex = this.excludedUserIds(exclude);
+    try {
+      const qb = this.eventLogModel
+        .createQueryBuilder('e')
+        .select(['e.userId', 'e.event', 'e.props', 'e.createTime'])
+        .where('e.event IN (:...events)', { events: ['project_trial_run', 'project_trial_denied'] })
+        .andWhere('e.createTime >= :since', { since })
+        .orderBy('e.id', 'DESC')
+        .take(5000);
+      if (ex.length) qb.andWhere('(e.userId IS NULL OR e.userId NOT IN (:...ex))', { ex });
+      const rows = await qb.getMany();
+      return {
+        days,
+        truncated: rows.length >= 5000,
+        ...summarizeTrialUsage(
+          rows.map((r) => ({
+            userId: r.userId, event: r.event, props: r.props,
+            // 按北京时间归日，和每日上限的口径一致
+            day: new Date(new Date(r.createTime).getTime() + 8 * 3600000).toISOString().slice(0, 10),
+          }))
+        ),
       };
     } catch {
       return { days, error: 'query_failed' };
@@ -609,6 +973,197 @@ export class GrowthService {
           views: Number(r.views || 0),
         })),
       };
+    } catch {
+      return { days, list: [], error: 'query_failed' };
+    }
+  }
+
+  /**
+   * 题卡使用情况（近 N 天）：按模块统计打开带题文章、答题、看参考答案、问 Iris 的人数，
+   * 知识点模块再按文章拆「打开 / 答题」人数。用来判断题卡试点值不值得铺开。
+   * 只出计数和文章 key，不出用户。
+   */
+  async practiceSummary(days = 14, exclude?: string[]) {
+    const since = new Date(Date.now() - days * 86400000);
+    const ex = this.excludedUserIds(exclude);
+    // practice_open_reveal 只带 key（module:articleKey:题号），其余事件带 module / articleKey
+    const moduleExpr =
+      "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.module')), SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.key')), ':', 1))";
+    const articleExpr =
+      "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.articleKey')), SUBSTRING_INDEX(SUBSTRING_INDEX(JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.key')), ':', 2), ':', -1))";
+    const events = PRACTICE_SUMMARY_EVENTS;
+    try {
+      const byModule = this.eventLogModel
+        .createQueryBuilder('e')
+        .select(moduleExpr, 'module')
+        .addSelect('e.event', 'event')
+        .addSelect('COUNT(*)', 'count')
+        .addSelect('COUNT(DISTINCT e.userId)', 'users')
+        .where('e.event IN (:...events)', { events })
+        .andWhere('e.createTime >= :since', { since })
+        .groupBy(moduleExpr)
+        .addGroupBy('e.event');
+      const byArticle = this.eventLogModel
+        .createQueryBuilder('e')
+        .select(articleExpr, 'article')
+        .addSelect('e.event', 'event')
+        .addSelect('COUNT(DISTINCT e.userId)', 'users')
+        .where('e.event IN (:...events)', { events: ['practice_view', 'practice_answer', 'practice_open_reveal'] })
+        .andWhere(`${moduleExpr} = 'knowledge'`)
+        .andWhere('e.createTime >= :since', { since })
+        .groupBy(articleExpr)
+        .addGroupBy('e.event');
+      if (ex.length) {
+        byModule.andWhere('(e.userId IS NULL OR e.userId NOT IN (:...ex))', { ex });
+        byArticle.andWhere('(e.userId IS NULL OR e.userId NOT IN (:...ex))', { ex });
+      }
+      const [moduleRows, articleRows] = await Promise.all([byModule.getRawMany(), byArticle.getRawMany()]);
+      const modules: Record<string, Record<string, { count: number; users: number }>> = {};
+      for (const r of moduleRows) {
+        const m = String(r.module ?? '(无)');
+        (modules[m] ??= {})[r.event] = { count: Number(r.count || 0), users: Number(r.users || 0) };
+      }
+      const articles: Record<string, Record<string, number>> = {};
+      for (const r of articleRows) {
+        const a = String(r.article ?? '(无)').slice(0, 120);
+        (articles[a] ??= {})[r.event] = Number(r.users || 0);
+      }
+      return { days, events, modules, knowledgeArticles: articles };
+    } catch {
+      return { days, events, modules: {}, knowledgeArticles: {}, error: 'query_failed' };
+    }
+  }
+
+  /** 按属性拆分的埋点计数（拆哪些见 EVENT_PROP_BREAKDOWN）。人数按 userId 去重（游客为 guest:ip）。 */
+  async eventBreakdown(days = 7, exclude?: string[]) {
+    const since = new Date(Date.now() - days * 86400000);
+    const ex = this.excludedUserIds(exclude);
+    const list = await Promise.all(
+      EVENT_PROP_BREAKDOWN.map(async ([event, prop, filter]) => {
+        try {
+          const valExpr = `JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.${prop}'))`;
+          const qb = this.eventLogModel
+            .createQueryBuilder('e')
+            .select(valExpr, 'value')
+            .addSelect('COUNT(*)', 'count')
+            .addSelect('COUNT(DISTINCT e.userId)', 'users')
+            .where('e.event = :event', { event })
+            .andWhere('e.createTime >= :since', { since })
+            .groupBy(valExpr);
+          if (filter)
+            qb.andWhere(`JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.${filter[0]}')) = :fv`, { fv: filter[1] });
+          if (ex.length) qb.andWhere('(e.userId IS NULL OR e.userId NOT IN (:...ex))', { ex });
+          const merged = new Map<string, { value: string; count: number; users: number }>();
+          for (const r of await qb.getRawMany()) {
+            const value = propValueLabel(r.value, prop);
+            const m = merged.get(value) || { value, count: 0, users: 0 };
+            m.count += Number(r.count || 0);
+            m.users += Number(r.users || 0);
+            merged.set(value, m);
+          }
+          return {
+            event,
+            prop,
+            ...(filter ? { where: `${filter[0]}=${filter[1]}` } : {}),
+            values: [...merged.values()].sort((a, b) => b.count - a.count),
+          };
+        } catch {
+          return { event, prop, values: [], error: 'query_failed' };
+        }
+      })
+    );
+    return { days, list };
+  }
+
+  /** 邀请裂变漏斗汇总（口径见 ./referralSummary）。 */
+  async referralSummary(days = 7, exclude?: string[]) {
+    return referralSummary(
+      (sql, params) => this.eventLogModel.manager.query(sql, params),
+      days,
+      this.excludedUserIds(exclude)
+    );
+  }
+
+  /** Skill / MCP 开发者服务的经营汇总（口径见 ./skillSummary）。 */
+  async skillSummary(days = 7, exclude?: string[]) {
+    return skillSummary(
+      (sql, params) => this.eventLogModel.manager.query(sql, params),
+      days,
+      this.excludedUserIds(exclude)
+    );
+  }
+
+  /**
+   * 服务弹框打开，按弹框名（2026-10-18 起有事件）：「/services 访客 → 打开资料弹框 → 声明支付」
+   * 的中间一步。events 只给总数，看不出开的是哪个；这里按 props.name 拆，只放行已知弹框名。
+   */
+  async serviceModalOpens(days = 30, exclude?: string[]) {
+    const since = new Date(Date.now() - days * 86400000);
+    const ex = this.excludedUserIds(exclude);
+    try {
+      const nameExpr = "JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.name'))";
+      const qb = this.eventLogModel
+        .createQueryBuilder('e')
+        .select(nameExpr, 'name')
+        .addSelect('COUNT(*)', 'opens')
+        .addSelect('COUNT(DISTINCT e.userId)', 'users')
+        .where("e.event = 'services_modal_open'")
+        .andWhere('e.createTime >= :since', { since })
+        .groupBy(nameExpr);
+      if (ex.length) qb.andWhere('(e.userId IS NULL OR e.userId NOT IN (:...ex))', { ex });
+      const known = new Set(['member', 'join', 'materials', 'consult']);
+      const merged = new Map<string, { name: string; opens: number; users: number }>();
+      for (const r of await qb.getRawMany()) {
+        const name = known.has(String(r.name)) ? String(r.name) : '(其他)';
+        const m = merged.get(name) || { name, opens: 0, users: 0 };
+        m.opens += Number(r.opens || 0);
+        m.users += Number(r.users || 0);
+        merged.set(name, m);
+      }
+      return { days, list: [...merged.values()].sort((a, b) => b.users - a.users || b.opens - a.opens) };
+    } catch {
+      return { days, list: [], error: 'query_failed' };
+    }
+  }
+
+  /**
+   * 进站来源（2026-10-18 起有数）：渠道表只认 `?ch=`，没带标记的访客（至今是全部）从哪来
+   * 一直看不见。前端每次整页加载的第一条 page_view 带 `props.ref`＝document.referrer 的
+   * 主机名（同站或无来源为空串），之后的路由切换不带——所以「带 ref 的 page_view」就是一次进站。
+   * 访客按 IP 去重，爬虫 UA 单列 botVisitors；只出主机名与计数（展示名见 landingSourceLabel）。
+   */
+  async landingSources(days = 30, exclude?: string[], limit = 15) {
+    const since = new Date(Date.now() - days * 86400000);
+    const ex = this.excludedUserIds(exclude);
+    try {
+      const refExpr = "JSON_UNQUOTE(JSON_EXTRACT(e.props, '$.ref'))";
+      const qb = this.eventLogModel
+        .createQueryBuilder('e')
+        .select(refExpr, 'host')
+        .addSelect(`COUNT(DISTINCT CASE WHEN ${BOT_UA_SQL} THEN NULL ELSE e.ip END)`, 'visitors')
+        .addSelect(`COUNT(DISTINCT CASE WHEN ${BOT_UA_SQL} THEN e.ip ELSE NULL END)`, 'botVisitors')
+        .addSelect('COUNT(*)', 'landings')
+        .where("e.event = 'page_view'")
+        .andWhere("JSON_EXTRACT(e.props, '$.ref') IS NOT NULL")
+        .andWhere('e.createTime >= :since', { since })
+        .andWhere("e.ip IS NOT NULL AND e.ip <> ''")
+        .groupBy(refExpr);
+      if (ex.length) qb.andWhere('(e.userId IS NULL OR e.userId NOT IN (:...ex))', { ex });
+      const rows = await qb.getRawMany();
+      // 同一展示名（如 www. 与裸域）合并；访客数相加是上限（同一 IP 可能两边都有）
+      const merged = new Map<string, { source: string; visitors: number; botVisitors: number; landings: number }>();
+      for (const r of rows) {
+        const source = landingSourceLabel(r.host);
+        const m = merged.get(source) || { source, visitors: 0, botVisitors: 0, landings: 0 };
+        m.visitors += Number(r.visitors || 0);
+        m.botVisitors += Number(r.botVisitors || 0);
+        m.landings += Number(r.landings || 0);
+        merged.set(source, m);
+      }
+      const list = [...merged.values()]
+        .sort((a, b) => b.visitors - a.visitors || b.landings - a.landings)
+        .slice(0, limit);
+      return { days, list };
     } catch {
       return { days, list: [], error: 'query_failed' };
     }
@@ -888,5 +1443,76 @@ export class GrowthService {
   async deleteReview(id: number) {
     await this.growthReviewModel.delete(id);
     return { success: true };
+  }
+
+  /**
+   * 「非会员每模块限看 quota 篇」影响评估（管理员只读，2026-11-03）。
+   * 同时给两种口径：窗口内累计（≈终身额度）与按自然月（≈每月额度）。
+   * 当前会员与内部账号从「会被拦」里剔除；只输出计数，不输出任何指纹/手机号。
+   */
+  async readingQuotaImpact(days = 90, quota = 5, exclude?: string[]) {
+    const since = new Date(Date.now() - days * 86400000);
+    const ex = new Set(this.excludedUserIds(exclude));
+    const botExpr = `MAX(CASE WHEN v.userAgent REGEXP '${BOT_UA.source}' THEN 1 ELSE 0 END)`;
+    const base = () =>
+      this.viewLogModel
+        .createQueryBuilder('v')
+        .select('v.fingerprint', 'fingerprint')
+        .addSelect('v.module', 'module')
+        .addSelect('COUNT(DISTINCT v.articleKey)', 'articles')
+        .addSelect(botExpr, 'bot')
+        .where('v.createTime >= :since', { since })
+        .groupBy('v.fingerprint')
+        .addGroupBy('v.module');
+    const toRows = (raw: any[]): ReadingRow[] =>
+      raw.map((r) => ({
+        fingerprint: String(r.fingerprint || ''),
+        module: String(r.module || ''),
+        articles: Number(r.articles || 0),
+        bot: Number(r.bot) === 1,
+      }));
+    const whole = toRows(await base().getRawMany());
+    const monthlyRaw = await base()
+      .addSelect('LEFT(v.viewDate, 7)', 'month')
+      .addGroupBy('LEFT(v.viewDate, 7)')
+      .getRawMany();
+    // 按月口径：每人取「最多的那个月」
+    const peak = new Map<string, ReadingRow>();
+    for (const r of toRows(monthlyRaw)) {
+      const k = `${r.fingerprint}|${r.module}`;
+      const prev = peak.get(k);
+      if (!prev || r.articles > prev.articles) peak.set(k, { ...r, bot: r.bot || prev?.bot });
+    }
+    // 只给「登录且超额」的人查会员状态（量小）
+    const candidates = Array.from(
+      new Set(
+        whole
+          .filter((r) => !r.bot && readerKind(r.fingerprint) === 'login' && r.articles > quota)
+          .map((r) => r.fingerprint)
+      )
+    ).slice(0, 2000);
+    let members = 0;
+    for (const uid of candidates) {
+      if (ex.has(uid)) continue;
+      try {
+        if (await this.entitlementService.isMember(uid)) {
+          ex.add(uid);
+          members += 1;
+        }
+      } catch {
+        /* 查不到按非会员算（偏保守：高估被拦人数） */
+      }
+    }
+    const allReaders = new Set(whole.filter((r) => !r.bot).map((r) => r.fingerprint));
+    return {
+      days,
+      quota,
+      since: since.toISOString(),
+      readers: allReaders.size,
+      skippedMembersOrInternal: ex.size,
+      membersOverQuota: members,
+      cumulative: summarizeReading(whole, quota, ex),
+      peakMonth: summarizeReading(Array.from(peak.values()), quota, ex),
+    };
   }
 }

@@ -1,4 +1,5 @@
-import { Inject, Provide } from '@midwayjs/core';
+import { Config, Inject, Provide } from '@midwayjs/core';
+import { beijingDate } from '../../common/readingQuota';
 import { InjectEntityModel } from '@midwayjs/typeorm';
 import { RedisService } from '@midwayjs/redis';
 import { In, Repository } from 'typeorm';
@@ -19,9 +20,20 @@ import { deriveStreak, topTags, aggregateWeak, WeakTag } from './insights';
 import { computeReviewDue, ReviewDueItem } from './reviewSchedule';
 import { computeRadar, RadarDim, RadarInput } from './radar';
 import { LearningService } from '../learning';
+import { avatarSeedOf } from '../../common/avatar';
+import { isRankingExcluded, publicNickName } from '../../common/leaderboard';
+import { displayNickName } from '../../common/nickname';
+import { PublicProfileService } from '../publicProfile';
 
 @Provide()
 export class ArticleService {
+  /** 内部/自测账号（与增长复盘同一份名单），不进学习榜 */
+  @Inject()
+  publicProfileService: PublicProfileService;
+
+  @Config('growthInternalUserIds')
+  internalUserIds: string[];
+
   @InjectEntityModel(NavConfigEntity)
   navConfigModel: Repository<NavConfigEntity>;
 
@@ -87,7 +99,7 @@ export class ArticleService {
       article.viewCount += 1;
       await this.articleModel.save(article);
 
-      const viewDate = new Date().toISOString().split('T')[0];
+      const viewDate = beijingDate();
       await this.viewLogModel.save({
         articleKey,
         module,
@@ -101,6 +113,49 @@ export class ArticleService {
     }
 
     return { viewCount: article.viewCount };
+  }
+
+  /** 某登录用户在某模块看过的不同文章（阅读额度判定用，见 common/readingQuota.ts）。 */
+  /** 只写一行 article_view_log（额度计数用），不碰 article 表 */
+  async logQuotaView(
+    fingerprint: string,
+    ip: string,
+    userAgent: string,
+    articleKey: string,
+    module: string
+  ) {
+    await this.viewLogModel.save({
+      articleKey,
+      module,
+      fingerprint,
+      viewDate: beijingDate(),
+      ip,
+      userAgent: userAgent.substring(0, 500),
+    });
+  }
+
+  /** 额度用：这个模块看过的全部，以及第一次在今天（北京时间）看的 */
+  async readArticleKeys(
+    userId: string,
+    module: string
+  ): Promise<{ ever: Set<string>; todayNew: Set<string> }> {
+    const rows: Array<{ articleKey: string; first: string }> = await this.viewLogModel
+      .createQueryBuilder('v')
+      .select('v.articleKey', 'articleKey')
+      .addSelect('MIN(v.viewDate)', 'first')
+      .where('v.fingerprint = :fp', { fp: userId })
+      .andWhere('v.module = :module', { module })
+      .groupBy('v.articleKey')
+      .getRawMany();
+    const today = beijingDate();
+    const ever = new Set<string>();
+    const todayNew = new Set<string>();
+    for (const r of rows) {
+      const k = String(r.articleKey);
+      ever.add(k);
+      if (String(r.first) >= today) todayNew.add(k);
+    }
+    return { ever, todayNew };
   }
 
   async batchGetArticleStats(articleKeys: string[]) {
@@ -299,26 +354,21 @@ export class ArticleService {
   }
 
   /**
-   * 学习榜（本月）：按「本月在该模块读过的不同文章数」给登录用户排名。
+   * 学习榜（总榜）：按「累计在该模块读过的不同文章数」给登录用户排名。
+   * 2026-12-01 owner：产品生命周期只有几个月，不按月清零，全部时间累计。
    * 数据源复用 article_view_log（fingerprint 对登录用户即 userId/手机号），
    * inner join user 过滤游客；隐私：不外泄他人手机号，仅回昵称/头像/名次 + isMe。
    */
   async getLeaderboard(module: string, userId?: string) {
-    const now = new Date();
-    const monthStart = `${now.getFullYear()}-${String(
-      now.getMonth() + 1
-    ).padStart(2, '0')}-01`;
-
     const rows: Array<{ userId: string; cnt: string }> = await this.viewLogModel
       .createQueryBuilder('v')
       .select('v.fingerprint', 'userId')
       .addSelect('COUNT(DISTINCT v.articleKey)', 'cnt')
       .innerJoin(UserEntity, 'u', 'u.phoneNumber = v.fingerprint')
       .where('v.module = :module', { module })
-      .andWhere('v.viewDate >= :monthStart', { monthStart })
       .groupBy('v.fingerprint')
       .orderBy('cnt', 'DESC')
-      .limit(100)
+      .limit(120)
       .getRawMany();
 
     const ids = rows.map(r => r.userId);
@@ -327,17 +377,34 @@ export class ArticleService {
       : [];
     const uMap = new Map(users.map(u => [u.phoneNumber, u]));
 
-    const ranked = rows.map((r, i) => ({
+    // 测试 / 巡检账号不上榜，名次按剩下的真实用户重排
+    const kept = rows
+      .filter(r => !isRankingExcluded(uMap.get(r.userId), this.internalUserIds))
+      .slice(0, 100);
+    // 公开个人主页地址：只给前 20 名（榜上展示的）里公开了主页的人
+    const slugs = await this.publicProfileService
+      .profileSlugs(kept.slice(0, 20).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map<string, string>());
+    const primary = await this.publicProfileService
+      .primaryBadges(kept.slice(0, 20).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map());
+    const ranked = kept.map((r, i) => ({
       rank: i + 1,
-      nickName: uMap.get(r.userId)?.nickName || '匿名用户',
+      nickName:
+        !!userId && r.userId === userId
+          ? displayNickName(uMap.get(r.userId)) || '匿名用户'
+          : publicNickName(uMap.get(r.userId)?.nickName, uMap.get(r.userId)),
       avatar: uMap.get(r.userId)?.avatar || '',
+      avatarSeed: avatarSeedOf(uMap.get(r.userId)),
+      slug: slugs.get(r.userId) || null,
+        badge: primary.get(r.userId) || null,
       count: Number(r.cnt),
       isMe: !!userId && r.userId === userId,
     }));
 
     const top = ranked.slice(0, 20);
 
-    // 我的名次：在前 100 内直接取；否则单独算我的本月已读数（名次记为 null=未上榜）
+    // 我的名次：在前 100 内直接取；否则单独算我的累计已读数（名次记为 null=未上榜）
     let me: { rank: number | null; count: number } = { rank: null, count: 0 };
     if (userId) {
       const mine = ranked.find(r => r.isMe);
@@ -348,14 +415,13 @@ export class ArticleService {
           .createQueryBuilder('v')
           .select('COUNT(DISTINCT v.articleKey)', 'cnt')
           .where('v.module = :module', { module })
-          .andWhere('v.viewDate >= :monthStart', { monthStart })
           .andWhere('v.fingerprint = :userId', { userId })
           .getRawOne();
         me = { rank: null, count: Number(my?.cnt || 0) };
       }
     }
 
-    return { period: 'month', top, me };
+    return { period: 'all', top, me };
   }
 
   async upsertReadingState(p: {
@@ -453,6 +519,21 @@ export class ArticleService {
     }
     await this.redisService.del(`profile:${userId}:${module}`);
     return { dueAt: next.dueAt };
+  }
+
+  /**
+   * 幂等加入复习计划（Iris 的 schedule_review 工具用）：已有排程不改动，只返回下次到期；
+   * 没有则按 hard 建一条（约 1 天后到期）。模型重复调用不会把间隔越推越远。
+   */
+  async ensureSchedule(
+    userId: string,
+    module: string,
+    articleKey: string
+  ): Promise<{ dueAt: number; created: boolean }> {
+    const existing = await this.reviewScheduleModel.findOne({ where: { userId, module, articleKey } });
+    if (existing) return { dueAt: Number(existing.dueAt), created: false };
+    const r = await this.updateSchedule(userId, module, articleKey, 'hard');
+    return { dueAt: r.dueAt, created: true };
   }
 
   /** 由测验得分更新排程（封装 score→grade）。 */

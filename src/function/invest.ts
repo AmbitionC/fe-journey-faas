@@ -11,6 +11,11 @@ import { Context } from '@midwayjs/faas';
 import { InvestOverviewService } from '../service/invest/overview';
 import { InvestPlanService } from '../service/invest/plan';
 import { InvestInsightService } from '../service/invest/insight';
+import { InvestFollowService } from '../service/invest/follow';
+import { InvestMarketDataService } from '../service/invest/marketData';
+import { InvestAccessService, lockBroadRow, type InvestAccess } from '../service/invest/access';
+import { EntitlementService } from '../service/entitlement';
+import { acceptsGzip } from '../common/datasetBody';
 
 /**
  * 投资驾驶舱只读 API：总览 / 每日计划 / 复盘 / 盯盘预警 / 模型健康 / 恐慌指数。
@@ -30,6 +35,49 @@ export class InvestHTTPService {
 
   @Inject()
   insightService: InvestInsightService;
+
+  @Inject()
+  followService: InvestFollowService;
+
+  @Inject()
+  marketDataService: InvestMarketDataService;
+
+  @Inject()
+  entitlementService: EntitlementService;
+
+  @Inject()
+  accessService: InvestAccessService;
+
+  /** 完整权限（会员或 7 天体验期内）；读失败按免费版处理，不放大权限。 */
+  private async access(): Promise<InvestAccess> {
+    const uid = String(this.ctx?.userInfo?.userId || '');
+    try {
+      return await this.accessService.state(uid);
+    } catch {
+      return { member: false, full: false, trial_until: null, trial_days_left: 0 };
+    }
+  }
+
+  /**
+   * 会员判定（跟车/操作提醒的付费边界）：一律走权益网关（单一会员档）。
+   * 2026-11-03 owner：管理员不再「视为会员」——自己的账号也开真实会员（/mcp/admin/member/grant），
+   * 否则网页显示会员、邮件分发（只认真实会员档）却不发，两边对不上。
+   */
+  private async memberState(): Promise<{ uid: string; isMember: boolean; until: Date | null }> {
+    const uid = String(this.ctx?.userInfo?.userId || '');
+    if (!uid) return { uid, isMember: false, until: null };
+    try {
+      const isMember = await this.entitlementService.isMember(uid);
+      const until = isMember ? await this.entitlementService.currentExpiry(uid) : null;
+      if (isMember) return { uid, isMember, until };
+      // 7 天完整体验期内按会员口径（2026-11-15 owner）：跟车明细、订阅邮件都与会员一致；
+      // until 留空＝不回写档案 member_until，体验到期后自然回到免费版。
+      const acc = await this.accessService.state(uid);
+      return { uid, isMember: acc.full, until: null };
+    } catch {
+      return { uid, isMember: false, until: null };
+    }
+  }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '驾驶舱总览',
@@ -164,7 +212,19 @@ export class InvestHTTPService {
     method: 'get',
   })
   async fearLatest() {
-    return { success: true, data: await this.insightService.fearLatest() };
+    const { full } = await this.access();
+    return { success: true, data: await this.insightService.fearLatest(full) };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '投资站权限：会员 / 7 天完整体验 / 免费版',
+    functionName: 'investAccess',
+    name: 'investAccess',
+    path: '/invest/access',
+    method: 'get',
+  })
+  async accessInfo() {
+    return { success: true, data: await this.access() };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -187,27 +247,39 @@ export class InvestHTTPService {
   })
   async broad() {
     const data = await this.insightService.broad();
-    // 普通用户只看市场级读数：owner 的实盘账本与持仓字段不出接口
-    // （产品一期红线：个人数据不能只靠前端隐藏，见 invest-journey docs/product-plan-v1.md §4.1）
-    if (this.ctx?.userInfo?.role !== 'admin' && data) {
+    // 只出市场级读数：owner 的实盘账本与持仓字段对谁都不出接口（2026-11-04 起管理员同普通用户）
+    if (data) {
       data.ledger = [];
+      // 免费版（非会员且体验期已过）只给每个指数所处区间，具体买卖线/中枢/价格不下发（2026-11-15 owner）
+      const { full } = await this.access();
+      (data as any).locked = !full;
       data.latest = (data.latest || []).map((r: any) => {
         const { shares, mkt_value, cost_price, ...pub } = r;
-        return pub;
+        return full ? pub : lockBroadRow(pub);
       });
     }
     return { success: true, data };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
-    description: '五资产配置参考（提示-only，不参与买卖决策）',
-    functionName: 'investAllweather',
-    name: 'investAllweather',
-    path: '/invest/allweather',
+    description: '宽基历史回测数据集（库内副本，周更；无则 data=null，前端回退静态文件）',
+    functionName: 'investBroadHistory',
+    name: 'investBroadHistory',
+    path: '/invest/broad/history',
     method: 'get',
   })
-  async allweather() {
-    return { success: true, data: await this.insightService.allweather() };
+  async broadHistory() {
+    const body = await this.insightService.webDatasetBody('broadIndex');
+    if (!body) return { success: true, data: null };
+    // 320KB 明文 → 预压缩约 98KB（FC 不自动压缩）；登录态数据，只许浏览器私有缓存
+    this.ctx.set('Content-Type', 'application/json; charset=utf-8');
+    this.ctx.set('Cache-Control', 'private, max-age=600');
+    this.ctx.set('Vary', 'Accept-Encoding');
+    if (acceptsGzip(this.ctx.get('accept-encoding'))) {
+      this.ctx.set('Content-Encoding', 'gzip');
+      return body.gz;
+    }
+    return body.raw;
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -219,6 +291,24 @@ export class InvestHTTPService {
   })
   async bias() {
     return { success: true, data: await this.insightService.bias() };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '常见指数统一指标（中枢位置/偏离度/名次，数据层读数）',
+    functionName: 'investIndexMetrics',
+    name: 'investIndexMetrics',
+    path: '/invest/index-metrics',
+    method: 'get',
+  })
+  async indexMetrics(@Query(ALL) q: { code?: string; category?: string; days?: string }) {
+    return {
+      success: true,
+      data: await this.marketDataService.indexMetrics({
+        code: q.code || undefined,
+        category: q.category || undefined,
+        days: q.days ? Number(q.days) : undefined,
+      }),
+    };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -264,7 +354,8 @@ export class InvestHTTPService {
     method: 'get',
   })
   async alertFeed(@Query('limit') limit?: number) {
-    return { success: true, data: await this.insightService.alertFeed(limit) };
+    const { isMember } = await this.memberState();
+    return { success: true, data: await this.insightService.alertFeed(limit, isMember) };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -275,9 +366,10 @@ export class InvestHTTPService {
     method: 'get',
   })
   async alertPrefGet() {
-    const uid = String(this.ctx?.userInfo?.userId || '');
+    const { uid, isMember } = await this.memberState();
     if (!uid) return { success: false, message: '未登录' };
-    return { success: true, data: await this.insightService.getAlertPref(uid) };
+    // member：邮件/微信外送只投递会员（2026-11-04 owner），订阅页据此提示开会员
+    return { success: true, data: { ...(await this.insightService.getAlertPref(uid)), member: isMember } };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -291,6 +383,19 @@ export class InvestHTTPService {
     const uid = String(this.ctx?.userInfo?.userId || '');
     if (!uid) return { success: false, message: '未登录' };
     return { success: true, data: await this.insightService.saveAlertPref(uid, body) };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '投资站访问记录（登录，记自己的；每用户每天一行累加打开次数，只用于统计）',
+    functionName: 'investVisit',
+    name: 'investVisit',
+    path: '/invest/visit',
+    method: 'post',
+  })
+  async visit() {
+    const uid = String(this.ctx?.userInfo?.userId || '');
+    if (!uid) return { success: false, message: '未登录' };
+    return { success: true, data: await this.insightService.recordVisit(uid) };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -334,6 +439,86 @@ export class InvestHTTPService {
     const uid = String(this.ctx?.userInfo?.userId || '');
     if (!uid) return { success: false, message: '未登录' };
     return { success: true, data: await this.insightService.myLedgerDelete(uid, body?.id) };
+  }
+
+  // ── 跟车（2026-11-02）：登录可读市场级与自己的档案；档案写入会员专属 ──
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '跟车页总览：四腿位置、今日信号、我的档案/换算/基准 vs 实际（会员）',
+    functionName: 'investFollow',
+    name: 'investFollow',
+    path: '/invest/follow',
+    method: 'get',
+  })
+  async follow() {
+    const { uid, isMember, until } = await this.memberState();
+    if (!uid) return { success: false, message: '未登录' };
+    return { success: true, data: await this.followService.overview(uid, isMember, until) };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '跟车档案：本金/起步日/暂停/恢复/移除（登录可写，只写自己的；换算明细是否可见由总览按会员判定）',
+    functionName: 'investFollowProfile',
+    name: 'investFollowProfile',
+    path: '/invest/follow/profile',
+    method: 'post',
+  })
+  async followProfile(@Body(ALL) body: any) {
+    const { uid, until } = await this.memberState();
+    if (!uid) return { success: false, message: '未登录' };
+    // 2026-11-05 会员分层：免费用户也可以先填总资金（首个信号免费看全时按它换算金额）
+    try {
+      return { success: true, data: await this.followService.saveProfile(uid, until, body) };
+    } catch (e: any) {
+      return { success: false, message: e?.message || '保存失败' };
+    }
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '跟车记账行修改：按提醒做了 / 没做 / 实际份额价格（只改自己的）',
+    functionName: 'investFollowExec',
+    name: 'investFollowExec',
+    path: '/invest/follow/exec',
+    method: 'post',
+  })
+  async followExec(@Body(ALL) body: any) {
+    const { uid } = await this.memberState();
+    if (!uid) return { success: false, message: '未登录' };
+    try {
+      return { success: true, data: await this.followService.updateExec(uid, body) };
+    } catch (e: any) {
+      return { success: false, message: e?.message || '保存失败' };
+    }
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '跟车资金进出：追加 / 取出 / 删除流水（会员专属，只写自己的）',
+    functionName: 'investFollowCashflow',
+    name: 'investFollowCashflow',
+    path: '/invest/follow/cashflow',
+    method: 'post',
+  })
+  async followCashflow(@Body(ALL) body: any) {
+    const { uid, isMember } = await this.memberState();
+    if (!uid) return { success: false, message: '未登录' };
+    if (!isMember) return { success: false, code: 'MEMBER_ONLY', message: '跟车是会员权益' };
+    try {
+      return { success: true, data: await this.followService.cashflow(uid, body) };
+    } catch (e: any) {
+      return { success: false, message: e?.message || '保存失败' };
+    }
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '跟车信号流：会员全量；非会员看执行日收盘后已公开的历史',
+    functionName: 'investFollowSignals',
+    name: 'investFollowSignals',
+    path: '/invest/follow/signals',
+    method: 'get',
+  })
+  async followSignals(@Query('limit') limit?: number) {
+    const { uid, isMember } = await this.memberState();
+    if (!uid) return { success: false, message: '未登录' };
+    return { success: true, data: await this.followService.signals(isMember, limit) };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {

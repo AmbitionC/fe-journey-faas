@@ -29,6 +29,24 @@ env:
   DB_PASS: ${{ secrets.DB_PASS }}
   REDIS_HOST: ${{ secrets.REDIS_HOST }}
   REDIS_PASS: ${{ secrets.REDIS_PASS }}
+  # 短信验证码（阿里云号码认证·短信认证）。缺 secret 解析为空串：功能视为未开通，不阻断部署。
+  # 签名名称不是机密（阿里云赠送的通用签名，须与赠送模板 100001/100003 配套）；
+  # 仓库变量 SMS_SIGN_NAME 可覆盖。改签名记得同步 sms-probe.yml。
+  SMS_ACCESS_KEY_ID: ${{ secrets.SMS_ACCESS_KEY_ID }}
+  SMS_ACCESS_KEY_SECRET: ${{ secrets.SMS_ACCESS_KEY_SECRET }}
+  SMS_SIGN_NAME: ${{ vars.SMS_SIGN_NAME || '恒创联众科技' }}
+  # 对外预警推送通道（invest 定时函数发信用，只有邮件；微信 WxPusher 通道 2026-11-04 关闭）。缺 secret＝未开通，不阻断部署。
+  # 阿里云邮件推送：DM_SMTP_USER＝发信地址、DM_SMTP_PASS＝SMTP 密码；换 QQ/163 等把仓库变量 DM_SMTP_HOST 设成对应 SMTP 服务器。
+  DM_SMTP_HOST: ${{ vars.DM_SMTP_HOST }}
+  DM_SMTP_USER: ${{ secrets.DM_SMTP_USER }}
+  DM_SMTP_PASS: ${{ secrets.DM_SMTP_PASS }}
+  ALERT_SELFTEST_TO: ${{ secrets.ALERT_SELFTEST_TO }}
+  # 收款提醒（fe-journey-main）：收件邮箱缺省同 ALERT_SELFTEST_TO；短信签名/模板在短信服务审核通过后设成仓库变量即生效。
+  PAY_NOTIFY_EMAIL: ${{ vars.PAY_NOTIFY_EMAIL }}
+  PAY_NOTIFY_SMS_SIGN: ${{ vars.PAY_NOTIFY_SMS_SIGN }}
+  PAY_NOTIFY_SMS_TEMPLATE: ${{ vars.PAY_NOTIFY_SMS_TEMPLATE }}
+  # Web 函数只拿「是否已开通」布尔（订阅页显示「开通中」用），不拿密钥
+  ALERT_MAIL_READY: ${{ (secrets.DM_SMTP_USER != '' && secrets.DM_SMTP_PASS != '') && '1' || '' }}
   # invest-model 定时函数（invest-live-watch / invest-scheduler）
   INVEST_DB_URL: ${{ secrets.INVEST_DB_URL }}
   INVEST_DB_NAME: ${{ vars.INVEST_DB_NAME || 'invest' }}
@@ -49,6 +67,14 @@ env:
   HEALTH_VISION_BASE_URL: ${{ vars.HEALTH_VISION_BASE_URL }}
   HEALTH_VISION_API_KEY: ${{ secrets.HEALTH_VISION_API_KEY }}
   HEALTH_VISION_MODEL: ${{ vars.HEALTH_VISION_MODEL }}
+  # 开发者服务支付宝网页收款：ALIPAY_APP_ID / ALIPAY_PRIVATE_KEY（应用私钥）/ ALIPAY_PUBLIC_KEY（支付宝公钥）三个 secret 齐了才开通。
+  # 沙箱联调时把仓库变量 ALIPAY_GATEWAY 设为 https://openapi-sandbox.dl.alipaydev.com/gateway.do。
+  ALIPAY_APP_ID: ${{ secrets.ALIPAY_APP_ID }}
+  ALIPAY_PRIVATE_KEY: ${{ secrets.ALIPAY_PRIVATE_KEY }}
+  ALIPAY_PUBLIC_KEY: ${{ secrets.ALIPAY_PUBLIC_KEY }}
+  ALIPAY_GATEWAY: ${{ vars.ALIPAY_GATEWAY }}
+  ALIPAY_NOTIFY_URL: ${{ vars.ALIPAY_NOTIFY_URL || 'https://fe-journey-main-ktantdfjcs.cn-hangzhou.fcapp.run/mcp/pay/alipay/notify' }}
+  ALIPAY_RETURN_URL: ${{ vars.ALIPAY_RETURN_URL || 'https://www.agent-journey.cn/developer' }}
 
 jobs:
   # ── fe-journey Web 函数（原有部署，逻辑不变，仅收窄为只部署 fcJourneyMain）──
@@ -93,6 +119,44 @@ jobs:
             --access aliyun \
             -f
 
+      # Iris run_code 的隔离运行函数：先部署并做隔离冒烟，通过后把地址/令牌写进 GITHUB_ENV 给主函数。
+      # 失败不阻断主函数发布（主函数拿不到地址时自动不提供 run_code 工具）。
+      - name: Deploy iris-code-runner (+ isolation smoke)
+        continue-on-error: true
+        env:
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+          AK_ID: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_ID }}
+          AK_SECRET: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_SECRET }}
+          ACCOUNT_ID: ${{ secrets.ALIBABA_CLOUD_ACCOUNT_ID }}
+        run: bash scripts/deploy-code-runner.sh
+
+      # 算法题判题函数（C / C++ / Java / Python）：先部署并冒烟，通过后把地址/令牌写进 GITHUB_ENV 给主函数。
+      # 失败不阻断主函数发布（主函数拿不到地址时这几种语言照旧提示暂不可用）。判题代码没变时跳过打包上传。
+      - name: Cache algo-judge toolchains
+        uses: actions/cache@v4
+        with:
+          path: runner/algo-judge/toolchains
+          key: algo-judge-toolchains-${{ hashFiles('runner/algo-judge/build-toolchains.sh', 'runner/algo-judge/deref_links.py') }}
+      - name: Deploy algo-judge (+ smoke)
+        continue-on-error: true
+        env:
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+          AK_ID: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_ID }}
+          AK_SECRET: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_SECRET }}
+          ACCOUNT_ID: ${{ secrets.ALIBABA_CLOUD_ACCOUNT_ID }}
+        run: bash scripts/deploy-algo-judge.sh
+
+      # 项目实战在线试用：先部署两个试用函数并冒烟（含真模型跑一遍示例任务），通过后把入口地址/票据密钥
+      # 写进 GITHUB_ENV 给主函数。失败不阻断主函数发布（主函数拿不到地址时试用入口返回「暂时不可用」）。
+      - name: Deploy project trial functions (+ smoke)
+        continue-on-error: true
+        env:
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+          AK_ID: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_ID }}
+          AK_SECRET: ${{ secrets.ALIBABA_CLOUD_ACCESS_KEY_SECRET }}
+          ACCOUNT_ID: ${{ secrets.ALIBABA_CLOUD_ACCOUNT_ID }}
+        run: bash scripts/deploy-project-trial.sh
+
       # FC 3.0 Web 函数：单函数 server.js，环境变量经 ${env('...')} 注入到函数
       - name: Deploy (FC3 web function)
         run: s fcJourneyMain deploy -y --access aliyun
@@ -136,6 +200,7 @@ jobs:
           s posAlertCron deploy -y --access aliyun
           s posAlertCron invoke -e '{"dryRun":true}' --access aliyun | tee /tmp/pos-alert-smoke.out
           s posAlertCron invoke -e '{"dryRun":true,"job":"weekly"}' --access aliyun | tee -a /tmp/pos-alert-smoke.out
+          s posAlertCron invoke -e '{"job":"warm"}' --access aliyun | tee -a /tmp/pos-alert-smoke.out
           ! grep -qE "Error Type|InvocationError|InternalServerError|failed to \[invoke\]" /tmp/pos-alert-smoke.out
 
       # 资源仓库的 Actions 被停用时，可通过一次带 [resync-content] 的发布提交
@@ -268,6 +333,14 @@ jobs:
           grep -qi '^access-control-allow-credentials: true' /tmp/invest-captcha.headers
           node -e "const fs=require('fs'); const body=JSON.parse(fs.readFileSync('/tmp/invest-captcha.out','utf8')); if (!body || body.code !== 200 || !body.data?.id || !body.data?.imageBase64) throw new Error('invalid invest captcha response')"
 
+      # 支付宝收款自检：用线上同一套密钥查一笔不存在的订单，确认私钥/支付宝公钥/APPID 是同一套。
+      # 结果写进本次运行的 Summary；只报非机密信息，失败也不阻断部署。
+      - name: Alipay payment self-check
+        continue-on-error: true
+        env:
+          FUNCTION_URL: ${{ steps.function_url.outputs.url }}
+        run: node scripts/alipay-selfcheck.js "$FUNCTION_URL"
+
       # 内容发布金丝雀：首篇知识文章与关键配图必须已经由资源仓库 Action 同步到 OSS。
       - name: Smoke test published Transformer article
         env:
@@ -278,20 +351,61 @@ jobs:
             "$OSS_BASE/knowledge/llm/basics/transformer-arch.md" \
             -o /tmp/transformer-arch.md
           grep -q 'Transformer 可以先理解为' /tmp/transformer-arch.md
-          grep -q 'transformer-arch-modern-decoder-block-v4.webp' /tmp/transformer-arch.md
-          grep -q 'transformer-arch-causal-attention-v4.webp' /tmp/transformer-arch.md
-          for image in \
-            transformer-arch-modern-decoder-block-v4.webp \
-            transformer-arch-causal-attention-v4.webp; do
-            curl -fsS --retry 6 --retry-delay 10 --retry-all-errors \
-              "$OSS_BASE/images/$image" -o "/tmp/$image"
-            case "$image" in
-              transformer-arch-modern-decoder-block-v4.webp) expected_size=31418 ;;
-              transformer-arch-causal-attention-v4.webp) expected_size=34566 ;;
-            esac
-            test "$(wc -c < "/tmp/$image")" -eq "$expected_size"
-            node -e 'const fs=require("fs"); const b=fs.readFileSync(process.argv[1]); if (b.toString("ascii",0,4)!=="RIFF" || b.toString("ascii",8,12)!=="WEBP") process.exit(1)' "/tmp/$image"
+          # 配图会随内容打磨换名字和尺寸，这里不写死文件名：文章里引用了哪几张，就检查哪几张真的在 OSS 上
+          images=$(grep -oE "$OSS_BASE/images/[A-Za-z0-9._-]+\.(png|webp|jpg|svg)" /tmp/transformer-arch.md | sort -u)
+          test -n "$images"
+          for url in $images; do
+            curl -fsS --retry 6 --retry-delay 10 --retry-all-errors "$url" -o /tmp/article-image
+            test "$(wc -c < /tmp/article-image)" -gt 1000
           done
+
+      # 校招树洞：表是首次请求时自动建的、初始纸条也是那时写入，所以发布后要真打一次线上，
+      # 确认未登录能看到首页信息（六个状态和各自的引导问题）、按状态看时同一步的纸条排在最前、
+      # 写接口对未登录返回 401、网页来源的跨域头齐全。
+      # 首页返回的字段变了（比如增减状态）要同步改这里，不然每次发版这一步都会红。
+      - name: Smoke test treehole
+        env:
+          FUNCTION_URL: ${{ steps.function_url.outputs.url }}
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 40 \
+            "$FUNCTION_URL/treehole/home" -o /tmp/treehole-home.out
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 40 \
+            -H 'Origin: https://www.agent-journey.cn' -D /tmp/treehole-feed.headers \
+            "$FUNCTION_URL/treehole/feed?tab=all" -o /tmp/treehole-feed.out
+          grep -qi '^access-control-allow-origin: https://www.agent-journey.cn' /tmp/treehole-feed.headers
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors --max-time 40 \
+            "$FUNCTION_URL/treehole/feed?tab=stage&mood=apply" -o /tmp/treehole-stage.out
+          node -e "
+            const fs = require('fs');
+            const read = name => JSON.parse(fs.readFileSync('/tmp/treehole-' + name + '.out', 'utf8'));
+            const home = read('home');
+            const feed = read('feed');
+            const stage = read('stage');
+            const ids = (home.data?.moods || []).map(m => m.id).join(',');
+            if (home.success !== true || ids !== 'prep,apply,interview,result,offer,custom')
+              throw new Error('invalid treehole home moods: ' + ids);
+            if (home.data.moods.some(m => !m.label || !Array.isArray(m.prompts) || !m.prompts.length))
+              throw new Error('treehole mood without label or prompts');
+            if (home.data.stage !== null || !Number.isInteger(home.data.promptDay) || !(home.data.customMax > 0) || !home.data.help?.lines?.length)
+              throw new Error('invalid treehole home response');
+            const preview = (name, r) => {
+              if (r.success !== true || r.data?.locked !== true || r.data?.items?.length !== 6)
+                throw new Error('invalid treehole guest ' + name + ': ' + JSON.stringify({ locked: r.data?.locked, items: r.data?.items?.length }));
+              if (r.data.items.some(item => !item.alias || !item.content || !ids.includes(item.mood) || 'phone' in item || 'userId' in item))
+                throw new Error('treehole ' + name + ' item shape is wrong');
+            };
+            preview('feed', feed);
+            preview('stage feed', stage);
+            // 同一步的排最前：这一步有几张就查前几张（线上这一步的纸条可能不满一屏）
+            const same = Math.min(6, stage.data.sameCount || 0);
+            if (stage.data.tab !== 'stage' || same < 1 || stage.data.items.slice(0, same).some(item => item.mood !== 'apply'))
+              throw new Error('treehole stage feed is not same-stage first: ' + JSON.stringify({ same: stage.data.sameCount, moods: stage.data.items.map(item => item.mood) }));
+            console.log('treehole ok: wall total', feed.data.total, 'same stage', stage.data.sameCount);
+          "
+          write_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+            -H 'Content-Type: application/json' -d '{"mood":"apply"}' "$FUNCTION_URL/treehole/checkin")
+          test "$write_code" = "401"
 
   # ── invest-model 定时函数（盯盘/复盘等，独立 job：与 fe-journey 部署互不阻塞）──
   deploy-invest-scheduler:

@@ -42,6 +42,12 @@ export function buildObjectKey(
   return articlePath(module, filePath, key);
 }
 
+/** 兜底文件名沿用真实扩展名（老浏览器不认 filename* 时用）；取不到按 .pdf */
+function extOf(filename: string): string {
+  const m = /\.[A-Za-z0-9]{1,8}$/.exec(filename);
+  return m ? m[0].toLowerCase() : '.pdf';
+}
+
 @Provide()
 export class OssService {
   private client: OSS | undefined;
@@ -101,6 +107,25 @@ export class OssService {
     await this.client!.delete(objKey);
   }
 
+  /**
+   * 按完整 objKey 删除 images/ 下的对象（固定提交同步里的图片删除）。
+   * 只允许 images/ 前缀，拒绝绝对路径和 ..，防止误删其他目录。
+   * OSS 删除不存在的对象也返回成功，所以重跑是幂等的。
+   */
+  async deleteRaw(objKey: string): Promise<void> {
+    this.assertClient();
+    if (
+      typeof objKey !== 'string' ||
+      !objKey.startsWith('images/') ||
+      objKey.length <= 'images/'.length ||
+      objKey.split('/').some(seg => seg === '..' || seg === '') ||
+      objKey.includes('\\')
+    ) {
+      throw new Error(`拒绝删除非 images/ 对象: ${String(objKey)}`);
+    }
+    await this.client!.delete(objKey);
+  }
+
   /** 将图片字节写入 OSS */
   async putImage(fileName: string, buf: Buffer): Promise<string> {
     this.assertClient();
@@ -125,6 +150,24 @@ export class OssService {
     return objKey;
   }
 
+  /** 写入用户头像（公开可读、内容寻址 key ⟹ 可长缓存），写后校验大小 */
+  async putAvatar(objKey: string, buf: Buffer, mime: string): Promise<void> {
+    this.assertClient();
+    await this.client!.put(objKey, buf, {
+      headers: {
+        'Content-Type': mime,
+        'Content-Disposition': 'inline',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Content-MD5': md5Base64(buf),
+      },
+    });
+    const metadata: any = await this.client!.getObjectMeta(objKey);
+    const storedSize = Number(metadata?.res?.headers?.['content-length']);
+    if (!Number.isSafeInteger(storedSize) || storedSize !== buf.length) {
+      throw new Error(`OSS ${objKey} 大小校验失败`);
+    }
+  }
+
   /**
    * 生成带失效期的临时下载签名 URL（防泄漏传播）。
    * 对象需为 private ACL，公网直链不可访问，只能通过本签名链接在 expires 秒内下载。
@@ -137,7 +180,7 @@ export class OssService {
     if (filename) {
       const encoded = encodeURIComponent(filename);
       options.response = {
-        'content-disposition': `attachment; filename="download.pdf"; filename*=UTF-8''${encoded}`,
+        'content-disposition': `attachment; filename="download${extOf(filename)}"; filename*=UTF-8''${encoded}`,
       };
     }
     return this.client!.signatureUrl(objKey, options);

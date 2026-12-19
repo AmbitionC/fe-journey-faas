@@ -1,6 +1,13 @@
 import { Rule, RuleType } from '@midwayjs/validate';
 
-const CONTENT_MODULES = ['interview', 'knowledge', 'firstclass'] as const;
+const CONTENT_MODULES = [
+  'interview',
+  'knowledge',
+  'firstclass',
+  'soe',
+  'civil',
+  'project',
+] as const;
 
 export class TreeQueryDTO {
   @Rule(

@@ -8,8 +8,9 @@ export class UserDTO extends BaseDTO<UserEntity> {
   @Rule(phone.error(R.validateError('无效的手机号格式')))
   phoneNumber: string;
 
-  @Rule(requiredString.error(R.validateError('用户名称不能为空')))
-  nickName: string;
+  /** 留空则后端按词库随机生成（common/nickname） */
+  @Rule(RuleType.string().allow(null, '').max(40))
+  nickName?: string;
 
   @Rule(requiredString.error(R.validateError('密码不能为空')))
   password: string;
@@ -25,4 +26,12 @@ export class UserDTO extends BaseDTO<UserEntity> {
 
   @Rule(RuleType.allow(null))
   memberDate?: string;
+
+  /** 邀请码（好友分享链接 ?invite= 带来的，注册后双方得点；见 mcp/referral） */
+  @Rule(RuleType.string().allow(null, '').max(32))
+  inviteCode?: string;
+
+  /** 邀请来自哪个产品（agent / invest / kids，见 mcp/referral REFERRAL_PROGRAMS）；不传按 agent */
+  @Rule(RuleType.string().allow(null, '').max(16))
+  referralProduct?: string;
 }

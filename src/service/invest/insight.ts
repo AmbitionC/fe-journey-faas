@@ -1,5 +1,10 @@
 import { Provide, Inject } from '@midwayjs/core';
-import { InvestDbService } from './db';
+import { InvestDbService, LATEST_STOCK_DATE_SQL } from './db';
+import { beijingDay } from '../../common/signupSite';
+import { alertChannels, normalizeSecCode } from '../../common/secCode';
+import { buildDatasetBody, DatasetBody } from '../../common/datasetBody';
+
+const DATASET_CACHE = new Map<string, { at: number; body: DatasetBody }>();
 
 const parseJson = (s: any) => {
   if (s == null || typeof s === 'object') return s ?? null;
@@ -187,44 +192,6 @@ export class InvestInsightService {
     }
   }
 
-  /**
-   * 五资产配置参考（allweather_daily 表，与每日计划提示行同源同数）。
-   *
-   * 提示-only：只透出观察状态与参考比例，零仓位接线、零自动交易。
-   * note 随数据下发、前端不写死（同 bias 的 verdict 约定）。
-   */
-  async allweather() {
-    const NOTE =
-      '这是一个独立的多资产观察参考：五类资产（创业板ETF、红利ETF、纳指ETF、黄金ETF、' +
-      '豆粕ETF）按低相关性搭配，科技部分按「近一年趋势」每月初核对一次——趋势向上时' +
-      '参考比例为科技60%·其余各10%，趋势转弱时科技清零、防守资产接棒（红利40%·纳指20%·' +
-      '黄金20%·豆粕20%）。框架来自公开文章，其宣传的历史收益未能通过我们的独立验证' +
-      '（结构可用、收益数字不可当承诺）；此处只做展示与提醒，不构成投资建议，也不会' +
-      '改变系统的任何持仓计划。';
-    try {
-      const last = await this.db.one('SELECT MAX(trade_date) d FROM allweather_daily');
-      const date = last?.d ? String(last.d) : null;
-      if (!date) return { date: null, latest: null, history: [], note: NOTE };
-      // stale_legs＝落后于最新腿的资产键逗号串（2026-08-30 二次验收 P3-1：
-      // data_date 已取最老腿，这里把「具体哪条腿旧」也交给消费端；老行 NULL）
-      const latest = await this.db.one(
-        'SELECT trade_date, signal_on, tech_momentum, signal_date, exec_date, flip, ' +
-        'w_tech, w_div, w_nas, w_gold, w_soy, mom_tech, mom_div, mom_nas, mom_gold, ' +
-        'mom_soy, data_date, stale_legs FROM allweather_daily WHERE trade_date = ?',
-        [date]
-      );
-      // 信号史（画月度状态条/翻转点用）：近两年逐日 ≈ 500 行
-      const history = await this.db.q(
-        'SELECT trade_date, signal_on, flip, tech_momentum ' +
-        'FROM allweather_daily ORDER BY trade_date DESC LIMIT 500'
-      );
-      return { date, latest, history: history.reverse(), note: NOTE };
-    } catch {
-      // 表未建（invest-model 尚未跑过带该落库的计划）→ 前端隐藏该板块
-      return { date: null, latest: null, history: [], note: NOTE };
-    }
-  }
-
   async broad() {
     try {
       const last = await this.db.one(
@@ -284,24 +251,29 @@ export class InvestInsightService {
     }
   }
 
-  async fearLatest() {
+  /** intraday=false（免费版，2026-11-15）：盘中近似值不下发，只给最近收盘值，并标 intraday_locked。 */
+  async fearLatest(intraday = true) {
     const row = await this.db.one(
       'SELECT trade_date, score, level, components, raw FROM fear_daily ORDER BY trade_date DESC LIMIT 1');
     if (!row) return null;
     const daily = { ...row, components: parseJson(row.components), raw: parseJson(row.raw) };
-    // 盘中(近似)：若 fear_intraday 有「同一交易日或更新」的快照，则透出为当前值，
-    // 并带 intraday=true + snapshot_ts 供前端标注；表缺失/无数据静默回退日频。
+    // 盘中(近似)：仅当 fear_intraday 有**严格更新**交易日的快照（＝当日收盘值尚未算出）时透出为当前值，
+    // 带 intraday=true + snapshot_ts + daily_date（收盘值所属交易日＝前一交易日）供前端标「昨收」；
+    // 同日收盘官方值已出（~18:30）即以收盘值为准。表缺失/无数据静默回退日频。
+    // 2026-10-15：旧条件 >= 让同日盘中近似值压过官方收盘值，且前端把前一日收盘标成「收盘」（误读为今日）。
     try {
       const intra = await this.db.one(
         'SELECT trade_date, snapshot_ts, score, level, components, raw FROM fear_intraday ' +
         'ORDER BY trade_date DESC, snapshot_ts DESC LIMIT 1');
-      if (intra && String(intra.trade_date) >= String(daily.trade_date)) {
+      if (intra && String(intra.trade_date) > String(daily.trade_date)) {
+        if (!intraday) return { ...daily, intraday_locked: true };
         return {
           ...intra,
           components: parseJson(intra.components),
           raw: parseJson(intra.raw),
           intraday: true,
-          daily_score: daily.score,       // 保留当日已定格的收盘官方值供对照（可能为空）
+          daily_score: daily.score,       // 最近一个已定格的收盘官方值（盘中时＝前一交易日）
+          daily_date: daily.trade_date,   // 该收盘值所属交易日，前端据此标「昨收」
         };
       }
     } catch {
@@ -334,7 +306,7 @@ export class InvestInsightService {
       }
     };
     const [market, plan, snapshot, alert, review, advisor, fear, shadowN] = await Promise.all([
-      one('SELECT MAX(trade_date) v FROM stock_daily'),
+      one(LATEST_STOCK_DATE_SQL),
       one('SELECT MAX(plan_date) v FROM action_plan'),
       one('SELECT MAX(snapshot_date) v FROM holding_snapshot'),
       one('SELECT MAX(alert_date) v FROM watch_alert'),
@@ -410,16 +382,47 @@ export class InvestInsightService {
   }
 
   /** 对外预警流（alert_outbox，市场级——投顾/个人预警物理不入该表）。登录即可读。 */
-  async alertFeed(limit = 50) {
+  async alertFeed(limit = 50, isMember = true) {
     try {
+      // signal（跟车操作提醒）与 index_signal（其他指数买卖点，2026-11-15）是会员权益：
+      // 非会员的预警流里不出现（邮件分发器同口径只投会员）
       const rows = await this.db.q(
         'SELECT alert_key, topic, title, body, trade_date, created_at FROM alert_outbox ' +
+          (isMember ? '' : "WHERE topic NOT IN ('signal', 'index_signal') ") +
           'ORDER BY created_at DESC LIMIT ?',
         [Math.min(Number(limit) || 50, 200)]
       );
+      // 每日市场观察（insight）是会员权益（owner 2026-11-05）：非会员看得到标题和日期、看不到正文，
+      // 前端据 locked 显示「会员专享」，让用户知道有这项内容
+      if (!isMember) {
+        return {
+          rows: (rows || []).map((r: any) =>
+            r.topic === 'insight' ? { ...r, body: '', locked: true } : r
+          ),
+        };
+      }
       return { rows };
     } catch {
       return { rows: [] };
+    }
+  }
+
+  /**
+   * 前端数据集（invest.web_dataset，invest-model broad-export 周更写入；2026-10-27）。
+   * 进程内缓存 10 分钟（数据周更，320KB 不必每次读库）；表不存在/无行返回 null，前端回退静态文件。
+   */
+  async webDatasetBody(name: string): Promise<DatasetBody | null> {
+    const hit = DATASET_CACHE.get(name);
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.body;
+    try {
+      const rows = await this.db.q('SELECT payload FROM web_dataset WHERE name = ?', [name]);
+      const payload = rows?.[0]?.payload;
+      if (!payload) return null;
+      const body = buildDatasetBody(String(payload));
+      DATASET_CACHE.set(name, { at: Date.now(), body });
+      return body;
+    } catch {
+      return hit ? hit.body : null;
     }
   }
 
@@ -430,9 +433,19 @@ export class InvestInsightService {
         'SELECT user_id, email, wxpusher_uid, topics, digest FROM user_alert_pref WHERE user_id = ?',
         [userId]
       );
-      return rows[0] || { user_id: userId, email: '', wxpusher_uid: '', topics: '', digest: 0 };
+      const r = rows[0] || {};
+      // channels：推送通道是否已开通——没开时订阅页如实提示「开通中」，不让用户以为已经能收到。
+      // 微信通道已关闭（2026-11-04）：不再下发 UID，只告诉前端「此前填过微信」以便提示改填邮箱。
+      return {
+        user_id: userId,
+        email: r.email || '',
+        topics: r.topics || '',
+        digest: Number(r.digest) || 0,
+        wechat_retired: Boolean(String(r.wxpusher_uid || '').trim()),
+        channels: alertChannels(),
+      };
     } catch {
-      return { user_id: userId, email: '', wxpusher_uid: '', topics: '', digest: 0 };
+      return { user_id: userId, email: '', topics: '', digest: 0, wechat_retired: false, channels: alertChannels() };
     }
   }
 
@@ -440,7 +453,8 @@ export class InvestInsightService {
     let email = String(p?.email || '').trim().slice(0, 128);
     // 服务端格式校验（安全审计B）：不合法直接清空，防把任意他人地址当投递目标
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) email = '';
-    const wx = String(p?.wxpusher_uid || '').slice(0, 64);
+    // 微信通道已关闭：保存时一律清空残留的微信 UID（不再收存）
+    const wx = '';
     const topics = String(p?.topics || '').slice(0, 256);
     const digest = p?.digest ? 1 : 0;
     await this.db.q(
@@ -450,6 +464,20 @@ export class InvestInsightService {
       [userId, email, wx, topics, digest]
     );
     return { ok: true };
+  }
+
+  /** 投资站按日访问记录（user_id 取登录态）。只用于统计「有多少人在用」，失败静默。 */
+  async recordVisit(userId: string) {
+    try {
+      await this.db.exec(
+        'INSERT INTO user_site_activity (user_id, day, visits, first_at, last_at) VALUES (?, ?, 1, NOW(), NOW()) ' +
+          'ON DUPLICATE KEY UPDATE visits = visits + 1, last_at = NOW()',
+        [userId, beijingDay()]
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   }
 
   /** 二期A：个人宽基记账（流水制）。user_id 一律取登录态。
@@ -466,9 +494,10 @@ export class InvestInsightService {
       const codes = [...new Set((rows || []).map((r: any) => String(r.etf)))].slice(0, 20);
       for (const code of codes) {
         try {
+          // 旧流水可能存了不带后缀的代码（510300）：按补全后的代码取价，仍以原代码为键返回
           const q = await this.db.q(
             'SELECT trade_date, close FROM stock_daily WHERE code = ? ORDER BY trade_date DESC LIMIT 1',
-            [code]
+            [normalizeSecCode(code)]
           );
           if (q?.length && q[0].close != null) {
             quotes[code] = { close: Number(q[0].close), date: String(q[0].trade_date) };
@@ -485,7 +514,7 @@ export class InvestInsightService {
 
   async myLedgerAdd(userId: string, p: any) {
     const tradeDate = String(p?.trade_date || '').replace(/-/g, '').slice(0, 8);
-    const etf = String(p?.etf || '').slice(0, 16);
+    const etf = normalizeSecCode(p?.etf).slice(0, 16);
     const action = String(p?.action || '').toLowerCase();
     const shares = Number(p?.shares);
     const price = Number(p?.price);

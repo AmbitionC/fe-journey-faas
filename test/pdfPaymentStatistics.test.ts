@@ -168,7 +168,7 @@ describe('资料核实统计 SQL 回归（本地内存数据）', function () {
     c.syncSecret = 'fixture-export-only';
     c.ctx = { headers: { 'x-sync-secret': 'fixture-export-only' } } as any;
     const stub: any = {};
-    for (const name of ['overview', 'funnel', 'pathFunnel', 'channels', 'daily', 'signupAudit', 'aiUsage', 'selfReportedOrders', 'manuallyVerifiedPdfOrders', 'unverifiedSelfReportedPdfOrders', 'legacyPaidPdfOrders', 'topPaths']) {
+    for (const name of ['overview', 'funnel', 'pathFunnel', 'channels', 'daily', 'signupAudit', 'aiUsage', 'trialUsage', 'paidBySku', 'selfReportedOrders', 'manuallyVerifiedPdfOrders', 'unverifiedSelfReportedPdfOrders', 'legacyPaidPdfOrders', 'topPaths', 'landingSources', 'serviceModalOpens', 'skillSummary', 'eventBreakdown', 'referralSummary']) {
       stub[name] = async () => ({ name });
     }
     c.growthService = stub;
@@ -179,5 +179,46 @@ describe('资料核实统计 SQL 回归（本地内存数据）', function () {
     assert.strictEqual(data.unverifiedSelfReportedPdf.name, 'unverifiedSelfReportedPdfOrders');
     assert.strictEqual(data.legacyPaidPdf.name, 'legacyPaidPdfOrders');
     assert.strictEqual(data.topPaths.name, 'topPaths');
+    assert.strictEqual(data.landingSources.name, 'landingSources');
+    assert.strictEqual(data.serviceModalOpens.name, 'serviceModalOpens');
+    assert.strictEqual(data.skill.name, 'skillSummary');
+    assert.strictEqual(data.eventBreakdown.name, 'eventBreakdown');
+    assert.strictEqual(data.referral.name, 'referralSummary');
+    assert.strictEqual(data.trialUsage.name, 'trialUsage');
+    // 板块看板没注入时不拖垮整份导出
+    assert.deepStrictEqual(data.sections, { treehole: null, bootcamp: null, consult: null });
+    c.treeholeService = { adminStats: async (d: number) => ({ days: d }) } as any;
+    c.bootcampService = {
+      adminStats: async () => ({ total: 2, active: 1, withdrawn: 1, byStatus: {}, byDay: {}, funnel: [], stage: {} }),
+    } as any;
+    const again = (await c.exportReview({ days: 7 })).data.sections;
+    assert.strictEqual(again.treehole.days, 7);
+    // 冲刺营只出计数，不带登记明细里的分布
+    assert.deepStrictEqual(Object.keys(again.bootcamp).sort(), ['active', 'byDay', 'byStatus', 'funnel', 'total', 'withdrawn']);
+    assert.deepStrictEqual(Object.keys(again.consult).sort(), ['active', 'byDay', 'byStatus', 'funnel', 'total', 'withdrawn']);
+  });
+
+  it('复盘导出：没有密钥时管理员登录态也能导，普通用户和未登录不行', async () => {
+    const make = (ctx: any) => {
+      const c = new GrowthHTTPService();
+      c.syncSecret = 'fixture-export-only';
+      c.ctx = ctx;
+      const stub: any = {};
+      for (const name of ['overview', 'funnel', 'pathFunnel', 'channels', 'daily', 'signupAudit', 'aiUsage', 'trialUsage', 'paidBySku', 'selfReportedOrders', 'manuallyVerifiedPdfOrders', 'unverifiedSelfReportedPdfOrders', 'legacyPaidPdfOrders', 'topPaths', 'landingSources', 'serviceModalOpens', 'skillSummary', 'eventBreakdown', 'referralSummary']) {
+        stub[name] = async () => ({ name });
+      }
+      c.growthService = stub;
+      c.metricsService = { overview: async () => ({}), events: async () => ({}) } as any;
+      return c;
+    };
+    const admin = make({ headers: {}, userInfo: { userId: 'a1', role: 'admin' } });
+    assert.strictEqual((await admin.exportReview({ days: 7 })).data.skill.name, 'skillSummary');
+    for (const ctx of [
+      { headers: {}, userInfo: { userId: 'u1', role: 'user' } },
+      { headers: {} },
+      { headers: { 'x-sync-secret': 'wrong' } },
+    ]) {
+      await assert.rejects(() => make(ctx).exportReview({ days: 7 }));
+    }
   });
 });

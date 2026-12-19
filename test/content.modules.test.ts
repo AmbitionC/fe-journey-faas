@@ -133,11 +133,41 @@ describe('modules.ts — 核心工具函数', () => {
   // ALL_MODULES
   // ------------------------------------------------------------------
   describe('ALL_MODULES', () => {
-    it('包含三个模块', () => {
+    it('包含六个模块（含央国企科技岗 soe、考公选岗 civil、实战项目 project）', () => {
       assert.deepStrictEqual(
         ALL_MODULES.slice().sort(),
-        ['firstclass', 'interview', 'knowledge']
+        ['civil', 'firstclass', 'interview', 'knowledge', 'project', 'soe']
       );
+    });
+
+    it('project 与 knowledge 同布局：project/{项目标识}/{key}.md', () => {
+      assert.strictEqual(
+        articlePath('project', 'general-agent', 'ga-architecture'),
+        'project/general-agent/ga-architecture.md'
+      );
+      assert.strictEqual(manifestPath('project'), 'project/_tree.json');
+      assert.strictEqual(
+        moduleOfPath('project/eval-evolve/ee-audit.md'),
+        'project'
+      );
+    });
+
+    it('civil 与 knowledge 同布局：civil/{filePath}/{key}.md', () => {
+      assert.strictEqual(
+        articlePath('civil', 'guokao', 'civil-guokao-2027-tech-positions'),
+        'civil/guokao/civil-guokao-2027-tech-positions.md'
+      );
+      assert.strictEqual(manifestPath('civil'), 'civil/_tree.json');
+    });
+
+    it('soe 与 knowledge 同布局：soe/{filePath}/{key}.md', () => {
+      assert.strictEqual(
+        articlePath('soe', 'bank-tech', 'soe-os-mcq'),
+        'soe/bank-tech/soe-os-mcq.md'
+      );
+      assert.strictEqual(manifestPath('soe'), 'soe/_tree.json');
+      assert.strictEqual(moduleOfPath('soe/bank-tech/x.md'), 'soe');
+      assert.strictEqual(isTreeManifest('soe/_tree.json'), true);
     });
   });
 });

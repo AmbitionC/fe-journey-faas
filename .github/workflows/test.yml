@@ -58,3 +58,7 @@ jobs:
         run: npx tsc --noEmit
       - name: 全量测试（标准入口）
         run: npm test
+      # 判题函数本身（用 runner 上自带的 gcc / g++ / javac / python3；非 root 跑，隔离用例自动跳过，
+      # 部署前会在 Debian 10 容器里以 root 对着打包的工具链再跑一遍）
+      - name: 判题函数单测
+        run: python3 -m unittest discover -s runner/algo-judge -p 'test_server.py' -v

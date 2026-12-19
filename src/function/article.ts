@@ -24,6 +24,13 @@ import {
   ReadingStateBodyDTO,
 } from '../dto/article';
 import { createHash } from 'crypto';
+import { EntitlementService } from '../service/entitlement';
+import {
+  QUOTA_MODULES,
+  READING_QUOTA,
+  decideReading,
+} from '../common/readingQuota';
+import { clientIpFromCtx } from '../common/clientIp';
 
 @Provide()
 export class ArticleHTTPService {
@@ -35,6 +42,9 @@ export class ArticleHTTPService {
 
   @Inject()
   redisService: RedisService;
+
+  @Inject()
+  entitlementService: EntitlementService;
 
   /** @NoAuth 路由不过鉴权中间件，这里按需手动从 token 解析登录用户（用于浏览归因/学习榜）。 */
   private async resolveUserId(): Promise<string | undefined> {
@@ -183,6 +193,55 @@ export class ArticleHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '非会员阅读额度：能否打开这篇正文（登录非会员每模块每天 3 篇）',
+    functionName: 'articleAccess',
+    name: 'articleAccess',
+    path: '/article/access',
+    method: 'post',
+  })
+  @NoAuth()
+  async articleAccess(@Body(ALL) body: RecordViewDTO) {
+    const userId = await this.resolveUserId();
+    const module = body.module;
+    // 游客由前端本机计数（3 篇）；这里只负责登录用户
+    if (!userId) {
+      return {
+        success: true,
+        data: { allowed: true, guest: true, quota: READING_QUOTA.guest },
+      };
+    }
+    if (!(QUOTA_MODULES as readonly string[]).includes(module)) {
+      return { success: true, data: { allowed: true, unlimited: true } };
+    }
+    try {
+      if (await this.entitlementService.isMember(userId)) {
+        return { success: true, data: { allowed: true, member: true } };
+      }
+      const { ever, todayNew } = await this.articleService.readArticleKeys(userId, module);
+      const d = decideReading(ever, todayNew, body.articleKey, READING_QUOTA.login);
+      if (d.allowed && d.consumes) {
+        // 立即记一笔浏览，额度以库为准，防止连开多篇时都还没记上
+        const ip =
+          clientIpFromCtx(this.ctx);
+        const ua = this.ctx.get('user-agent') || '';
+        if (module === 'algorithm') {
+          // 算法题不是文章：只记一笔浏览日志用于计数，不建 article 行、不涨阅读数
+          await this.articleService.logQuotaView(userId, ip, ua, body.articleKey, module);
+        } else {
+          await this.articleService.recordView(userId, ip, ua, body.articleKey, module, body.title);
+        }
+      }
+      return {
+        success: true,
+        data: { allowed: d.allowed, used: d.used, quota: d.quota },
+      };
+    } catch {
+      // 判定失败放行：宁可多给一篇，也不能因为后端抖动把读者挡在门外
+      return { success: true, data: { allowed: true, degraded: true } };
+    }
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     description: '记录文章浏览',
     functionName: 'recordArticleView',
     name: 'recordArticleView',
@@ -193,9 +252,7 @@ export class ArticleHTTPService {
   async recordArticleView(@Body(ALL) body: RecordViewDTO) {
     const userId = await this.resolveUserId();
     const ip =
-      this.ctx.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-      this.ctx.ip ||
-      '';
+      clientIpFromCtx(this.ctx);
     const ua = this.ctx.get('user-agent') || '';
     const fingerprint =
       userId ||
@@ -231,7 +288,7 @@ export class ArticleHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
-    description: '学习榜（本月，按已读篇数）',
+    description: '学习榜（总榜，按累计已读篇数）',
     functionName: 'getLeaderboard',
     name: 'getLeaderboard',
     path: '/article/leaderboard',

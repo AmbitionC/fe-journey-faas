@@ -1,4 +1,5 @@
 import { Provide, Inject, Config } from '@midwayjs/core';
+import { resolveLlmModel } from '../../config/llmModel';
 import { InjectEntityModel } from '@midwayjs/typeorm';
 import { Repository, In } from 'typeorm';
 import fetch from 'node-fetch';
@@ -13,6 +14,10 @@ import { CohortService } from '../cohort';
 import { sanitizeForPrompt } from '../ai/sanitize';
 import { uuid } from '../../utils/uuid';
 import { R } from '../../common/base.error.utils';
+import { avatarSeedOf } from '../../common/avatar';
+import { displayNickName } from '../../common/nickname';
+import { runAgentReview } from './agentReview';
+import { codeRunnerConfigured, callCodeRunner } from '../ai/codeRunner';
 
 function genShareCode(): string {
   return uuid().replace(/-/g, '').slice(0, 12);
@@ -77,10 +82,12 @@ export class ReviewService {
 
     let repoDigest = '';
     let repoSnapshot: any = { truncated: false };
+    let repoTree: { owner: string; repo: string; branch: string; files: { path: string; size?: number }[] } | null = null;
     try {
       const r = await this.readRepo(sub.repoUrl);
       repoDigest = r.digest;
       repoSnapshot = r.snapshot;
+      repoTree = r.tree;
     } catch {
       repoDigest = '(仓库读取失败，仅凭复盘与说明评审，判定谨慎)';
       repoSnapshot = { error: true };
@@ -93,7 +100,24 @@ export class ReviewService {
     );
     mission.acceptanceCriteria = normCriteria;
 
-    const parsed = await this.gradeWithLLM(mission, sub, repoDigest);
+    // 主路径：Agent 评审（翻仓库 + 在隔离运行函数里真跑代码，2026-11-11 起）。
+    // 运行函数没配、仓库读不到、Agent 出错或超时、结论解析失败 → 退回旧的一次性评审，不让学员卡住。
+    let parsed: any = null;
+    let reviewerModel = resolveLlmModel(process.env.LLM_PROVIDER, process.env.LLM_MODEL);
+    if (repoTree) {
+      const agent = await this.agentGrade(mission, sub, repoTree);
+      if (agent && !agent.error) {
+        parsed = { ...agent, makeupArticles: null };
+        repoSnapshot = {
+          ...repoSnapshot,
+          agent: { runs: agent.runs, runsOk: agent.runsOk, filesRead: agent.filesRead, steps: agent.steps, tokenUsed: agent.tokenUsed, ms: agent.ms },
+        };
+        reviewerModel = `agent:${reviewerModel}`.slice(0, 32);
+      } else if (agent) {
+        repoSnapshot = { ...repoSnapshot, agentError: String(agent.error).slice(0, 300) };
+      }
+    }
+    if (!parsed) parsed = await this.gradeWithLLM(mission, sub, repoDigest);
     // mustPass 兜底：任一必过项 fail → 强制 rework
     let verdict = parsed.verdict;
     const mustPassFailed = (parsed.criteriaVerdicts || []).some((cv: any) => {
@@ -114,7 +138,7 @@ export class ReviewService {
         report: parsed.report,
         repoSnapshot,
         makeupArticles: parsed.makeupArticles || null,
-        reviewerModel: process.env.LLM_MODEL || 'deepseek-v4-flash',
+        reviewerModel,
         humanChecked: false,
         shareCode: verdict === 'pass' ? genShareCode() : null,
       })
@@ -138,8 +162,46 @@ export class ReviewService {
     return review;
   }
 
+  /** Agent 评审：返回结果（含 error 字段表示失败）；运行函数或模型不支持工具时返回 null。 */
+  async agentGrade(
+    mission: MissionEntity,
+    sub: MissionSubmissionEntity,
+    tree: { owner: string; repo: string; branch: string; files: { path: string; size?: number }[] }
+  ): Promise<any> {
+    if (!codeRunnerConfigured() || !this.aiProxyService.supportsTools()) return null;
+    const started = Date.now();
+    try {
+      const commits = await this.gh(`/repos/${tree.owner}/${tree.repo}/commits?per_page=20`).catch(() => []);
+      const r = await runAgentReview({
+        config: { apiKey: this.aiProxyService.aiConfig.apiKey, model: this.aiProxyService.aiConfig.model },
+        mission: {
+          title: mission.title,
+          requirements: mission.requirements,
+          acceptanceCriteria: (mission.acceptanceCriteria || []).map((c: any, i: number) => ({
+            id: String(c?.id ?? i + 1),
+            text: String(c?.text || ''),
+            mustPass: !!c?.mustPass,
+          })),
+        },
+        retro: sub.retro || {},
+        files: tree.files,
+        commits: (commits || []).map((c: any) => (c.commit?.message || '').split('\n')[0]),
+        readFile: (p) =>
+          this.ghRaw(`/repos/${tree.owner}/${tree.repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${tree.branch}`),
+        runCode: (req) => callCodeRunner(req),
+        // 留出旧评审兜底的时间（FC 单次请求 120 秒）
+        timeoutMs: 85000,
+      });
+      return { ...r, ms: Date.now() - started };
+    } catch (e: any) {
+      return { error: String(e?.message || e), ms: Date.now() - started };
+    }
+  }
+
   /** read_github_repo：读仓库 tree + 关键文件 + commits，产出有界摘要。 */
-  async readRepo(repoUrl: string): Promise<{ digest: string; snapshot: any }> {
+  async readRepo(
+    repoUrl: string
+  ): Promise<{ digest: string; snapshot: any; tree: { owner: string; repo: string; branch: string; files: { path: string; size?: number }[] } }> {
     const m = repoUrl.match(/github\.com\/([^/]+)\/([^/?#]+)/);
     if (!m) throw R.error('无法解析仓库地址');
     const owner = m[1];
@@ -203,10 +265,19 @@ export class ReviewService {
       commits: (commits || []).length,
       truncated: used > BUDGET,
     };
-    return { digest: digest.slice(0, 12000), snapshot };
+    const repoTree = {
+      owner,
+      repo,
+      branch,
+      files: files
+        .filter((f) => !/(^|\/)(node_modules|dist|build|\.git)\//.test(String(f.path)))
+        .slice(0, 2000)
+        .map((f) => ({ path: String(f.path), size: f.size })),
+    };
+    return { digest: digest.slice(0, 12000), snapshot, tree: repoTree };
   }
 
-  private async gh(path: string): Promise<any> {
+  async gh(path: string): Promise<any> {
     const res = await fetch(`${GH_API}${path}`, {
       headers: {
         Accept: 'application/vnd.github+json',
@@ -218,7 +289,7 @@ export class ReviewService {
     return res.json();
   }
 
-  private async ghRaw(path: string): Promise<string> {
+  async ghRaw(path: string): Promise<string> {
     const json = await this.gh(path);
     if (json?.content) {
       return Buffer.from(String(json.content).replace(/\n/g, ''), 'base64').toString('utf8');
@@ -362,7 +433,7 @@ export class ReviewService {
       scores: review.scores,
       criteriaVerdicts: review.criteriaVerdicts,
       report: review.report,
-      owner: { nickName: user?.nickName || '匿名学员', portfolioSlug: user?.portfolioPublic ? user?.inviteCode : null },
+      owner: { nickName: displayNickName(user) || '匿名学员', portfolioSlug: user?.portfolioPublic ? user?.inviteCode : null },
       passedAt: review.updateTime,
     };
   }
@@ -383,7 +454,7 @@ export class ReviewService {
     if (!user) throw R.error('作品档案不存在');
     // PRD-03 F6：默认不公开，用户主动开启后才对外可见
     if (!user.portfolioPublic) {
-      return { visible: false, owner: { nickName: user.nickName, slug } };
+      return { visible: false, owner: { nickName: displayNickName(user), slug } };
     }
     const userId = user.phoneNumber;
     const passed = await this.submissionModel.find({
@@ -415,7 +486,7 @@ export class ReviewService {
     });
 
     return {
-      owner: { nickName: user.nickName, avatar: user.avatar, slug, headline: user.portfolioHeadline || '' },
+      owner: { nickName: displayNickName(user), avatar: user.avatar, avatarSeed: avatarSeedOf(user), slug, headline: user.portfolioHeadline || '' },
       projects,
       skillCurve: await this.skillCurve(userId),
       // 结营徽章（PRD-06 F6 作品档案联动）

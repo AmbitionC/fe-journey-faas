@@ -23,6 +23,7 @@
     "eval": "ts-node src/eval/cli.ts"
   },
   "dependencies": {
+    "@ai-sdk/deepseek": "3.0.81",
     "@midwayjs/cache": "^3.12.0",
     "@midwayjs/captcha": "^3.16.5",
     "@midwayjs/core": "^3.12.0",
@@ -36,6 +37,7 @@
     "@midwayjs/swagger": "^3.11.16",
     "@midwayjs/typeorm": "^3.16.5",
     "@midwayjs/validate": "^3.16.5",
+    "ai": "7.0.165",
     "ali-oss": "^6.23.0",
     "bcryptjs": "^2.4.3",
     "cache-manager": "^5.2.3",
@@ -45,6 +47,7 @@
     "mysql2": "^3.10.3",
     "nanoid": "^3.3.7",
     "node-fetch": "^2.7.0",
+    "nodemailer": "^6.9.16",
     "openai": "4.104.0",
     "svg-captcha": "^1.4.0",
     "swagger-ui-dist": "^4.19.1",

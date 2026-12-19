@@ -14,6 +14,13 @@ import { OpsExecutorService } from '../service/ops/executor';
 import { OssService } from '../service/content/oss';
 import { resolveUserInfo } from '../common/admin.guard';
 import { R } from '../common/base.error.utils';
+import { Config } from '@midwayjs/core';
+import { NoAuth } from '../decorator/noAuth';
+import {
+  decideReminder,
+  buildReminderMail,
+  sendReminder,
+} from '../service/ops/groupQrReminder';
 
 @Provide()
 export class OpsHTTPService {
@@ -31,6 +38,9 @@ export class OpsHTTPService {
 
   @Inject()
   redisService: RedisService;
+
+  @Config('syncSecret')
+  syncSecret: string;
 
   /**
    * 解析登录态。聚合 FaaS 下中间件写入的 ctx.userInfo 不一定透传到本层，
@@ -171,5 +181,26 @@ export class OpsHTTPService {
       success: true,
       data: { exists: true, updatedAt: updatedAt.toISOString(), staleDays },
     };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '每周提醒 owner 换群二维码（定时任务调用，需 secret）',
+    functionName: 'opsGroupQrRemind',
+    name: 'opsGroupQrRemind',
+    path: '/ops/group-qr/remind',
+    method: 'post',
+  })
+  @NoAuth()
+  async groupQrRemind(@Query(ALL) query: { secret?: string; force?: string; test?: string }) {
+    if (!this.syncSecret || query.secret !== this.syncSecret) {
+      this.ctx.status = 403;
+      return { success: false, message: 'forbidden' };
+    }
+    const meta = await this.ossService.rawMeta('images/group.jpg');
+    const decision = decideReminder(meta?.lastModified, new Date(), query.force === '1');
+    if (!decision.send) return { success: true, data: { decision, mail: null } };
+    const mail = buildReminderMail(decision, query.test === '1');
+    const result = await sendReminder(process.env, mail);
+    return { success: result.sent, data: { decision, mail: result } };
   }
 }

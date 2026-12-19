@@ -42,8 +42,12 @@ const BENEFITS: Record<string, BenefitDef> = {
   service_discount: { memberOnly: true },
   // 推荐项目·手把手陪跑指南
   guided_mission: { memberOnly: true },
-  // 面试知识点 PDF（收费日起并入会员权益；限免期该 SKU 仍独立售卖，见前端 PDF_AS_MEMBER_BENEFIT）
+  // 知识点 PDF：会员权益（2026-11-01 起 ¥9.9 单卖下架；老买家资格由 OrderService.getPdfPurchase 单独保留）
   materials_pdf: { memberOnly: true },
+  // 面经高频考点榜：完整榜单与每个考点的全部原题（2026-11-01 起；面经正文本身免费，未开通看前 3 条）
+  interview_topics_full: { memberOnly: true },
+  // 面经题单 PDF：会员不限；未开通每月 1 份由 function/interviewTopics.ts 单独计数（同一批面经重复打开不扣）
+  interview_sheet: { memberOnly: true },
 };
 
 export interface CheckResult {
@@ -96,23 +100,59 @@ export class EntitlementService {
     }
   }
 
-  /** 会员判定：限免期 → 全员会员；否则看有效权益记录。 */
-  async isMember(userId: string): Promise<boolean> {
-    if (isMembershipFree(this.membershipConfig)) return true;
-    return this.hasActiveEntitlement(userId);
+  /**
+   * Skill 会员（mcp_account，owner 2026-10-31 定的唯一会员档）的到期时间；非会员/已到期/表不存在 → null。
+   * 「一个会员」：开通 Skill 会员即网站会员，PDF 等 memberOnly 权益随之放行。
+   * 档位含 2026-10-30 版的旧名 starter / pro（与 mcp/billing.ts effectiveTier 同口径）。
+   * 时间比较在 SQL 里用 NOW()，避免 FC 实例时区与库时区不一致。
+   */
+  async skillMembershipExpiry(userId: string): Promise<Date | null> {
+    if (!userId || userId.startsWith('guest:')) return null;
+    const query = this.entModel?.manager?.query;
+    if (typeof query !== 'function') return null;
+    try {
+      const rows = await query.call(
+        this.entModel.manager,
+        "SELECT tier_expire_at FROM mcp_account WHERE user_id = ? AND tier IN ('member','starter','pro') " +
+          'AND tier_expire_at IS NOT NULL AND tier_expire_at > NOW() LIMIT 1',
+        [userId]
+      );
+      const raw = Array.isArray(rows) && rows[0] ? rows[0].tier_expire_at : null;
+      if (!raw) return null;
+      const d = new Date(raw);
+      return Number.isFinite(d.getTime()) ? d : null;
+    } catch {
+      // 表尚未建（MCP 从未初始化）或查询失败：按非会员处理，不白送
+      return null;
+    }
   }
 
-  /** 当前有效期到期日（无则 null）。 */
+  async hasActiveSkillMembership(userId: string): Promise<boolean> {
+    return !!(await this.skillMembershipExpiry(userId));
+  }
+
+  /** 会员判定：限免期 → 全员会员；否则看有效权益记录；再看 Skill 会员账户。 */
+  async isMember(userId: string): Promise<boolean> {
+    if (isMembershipFree(this.membershipConfig)) return true;
+    if (await this.hasActiveEntitlement(userId)) return true;
+    return this.hasActiveSkillMembership(userId);
+  }
+
+  /** 当前有效期到期日（权益记录与 Skill 会员取较晚者；无则 null）。 */
   async currentExpiry(userId: string): Promise<Date | null> {
+    let ent: Date | null = null;
     try {
       const row = await this.entModel.findOne({
         where: { userId, expireAt: MoreThan(new Date()) },
         order: { expireAt: 'DESC' },
       });
-      return row ? new Date(row.expireAt) : null;
+      ent = row ? new Date(row.expireAt) : null;
     } catch {
-      return null;
+      ent = null;
     }
+    const skill = await this.skillMembershipExpiry(userId);
+    if (ent && skill) return ent > skill ? ent : skill;
+    return ent || skill;
   }
 
   /** 注册发放 14 天全功能试用（每手机号一次），对齐注册页「赠送14天会员权益」文案。幂等：已发过 trial 不重复发。 */
@@ -151,6 +191,47 @@ export class EntitlementService {
         meta: orderNo ? { orderNo, plan } : { plan },
       })
     );
+  }
+
+  /**
+   * 待生效的补偿（source=compensation_pending，mcp/announce.ts 写入）：发放时已经不是会员的人，
+   * 天数从他「回来那天」才开始算（2026-12-09 owner：否则人没回来，送的天数就白白过期了）。
+   * 用户每次打开铃铛 / 查权益时调用；有待生效的就转成正式补偿，从当前到期日（已过期则从现在）顺延。
+   * 返回本次生效的天数。
+   */
+  async activatePending(userId: string): Promise<number> {
+    if (!userId || userId.startsWith('guest:')) return 0;
+    try {
+      const rows = await this.entModel.find({
+        where: { userId, source: 'compensation_pending' },
+      });
+      if (!rows.length) return 0;
+      let total = 0;
+      for (const row of rows) {
+        const meta: any = row.meta || {};
+        const days = Math.max(0, Math.min(31, Math.trunc(Number(meta.days) || 0)));
+        // 先占住这一行（并发的两个请求只有一个能改成功），再算到期日
+        const claimed = await this.entModel.update(
+          { id: (row as any).id, source: 'compensation_pending' } as any,
+          { source: 'compensation_activating' } as any
+        );
+        if (!claimed?.affected) continue;
+        const active = await this.currentExpiry(userId);
+        const now = new Date();
+        const base = active && active > now ? active : now;
+        await this.entModel.update({ id: (row as any).id } as any, {
+          source: 'compensation',
+          startAt: now,
+          expireAt: new Date(base.getTime() + days * 86400000),
+          meta: { ...meta, activatedAt: now.toISOString() },
+        } as any);
+        total += days;
+      }
+      return total;
+    } catch (e) {
+      console.warn('[entitlement] activatePending failed', (e as any)?.message);
+      return 0;
+    }
   }
 
   /** 管理员/脚本赠送（限免退出过渡期 legacy_free 也走这里，传 source）。 */
@@ -213,6 +294,7 @@ export class EntitlementService {
 
   /** 权益概要（GET /user/entitlements 用）。 */
   async getEntitlements(userId: string): Promise<any> {
+    await this.activatePending(userId);
     const member = await this.isMember(userId);
     const expiry = await this.currentExpiry(userId);
     return {

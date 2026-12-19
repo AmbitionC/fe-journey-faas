@@ -60,6 +60,13 @@ resources:
         INVEST_DB_NAME: invest
         # 驾驶舱管理员手机号：只走环境变量注入，源码不留兜底（PII/提权靶子）
         INVEST_ADMIN_PHONE: ${env('INVEST_ADMIN_PHONE', '')}
+        # 预警推送通道是否已开通（只下发布尔，密钥只在 invest 定时函数里）：订阅页据此显示「开通中」
+        ALERT_MAIL_READY: ${env('ALERT_MAIL_READY', '')}
+        # 短信验证码（阿里云号码认证·短信认证，src/service/auth/sms.ts）。RAM 子账号只授
+        # dypns:SendSmsVerifyCode/CheckSmsVerifyCode；三项缺任一＝功能未开通、前端不展示入口。
+        SMS_ACCESS_KEY_ID: ${env('SMS_ACCESS_KEY_ID', '')}
+        SMS_ACCESS_KEY_SECRET: ${env('SMS_ACCESS_KEY_SECRET', '')}
+        SMS_SIGN_NAME: ${env('SMS_SIGN_NAME', '')}
         # 个人健康管理模块（/health/*）：独立 health 库 + 独立访问令牌。
         # HEALTH_API_TOKEN 未配置时模块拒绝所有请求，不影响其他功能。
         HEALTH_DB_NAME: ${env('HEALTH_DB_NAME', 'health')}
@@ -88,6 +95,34 @@ resources:
         HEALTH_VISION_BASE_URL: ${env('HEALTH_VISION_BASE_URL', '')}
         HEALTH_VISION_API_KEY: ${env('HEALTH_VISION_API_KEY', '')}
         HEALTH_VISION_MODEL: ${env('HEALTH_VISION_MODEL', '')}
+        # 开发者服务支付宝网页收款（src/mcp/alipay.ts）。三项缺一即不开通，官网只显示微信收款码。
+        ALIPAY_APP_ID: ${env('ALIPAY_APP_ID', '')}
+        ALIPAY_PRIVATE_KEY: ${env('ALIPAY_PRIVATE_KEY', '')}
+        ALIPAY_PUBLIC_KEY: ${env('ALIPAY_PUBLIC_KEY', '')}
+        ALIPAY_GATEWAY: ${env('ALIPAY_GATEWAY', '')}
+        ALIPAY_NOTIFY_URL: ${env('ALIPAY_NOTIFY_URL', '')}
+        ALIPAY_RETURN_URL: ${env('ALIPAY_RETURN_URL', '')}
+        # 收款提醒（src/mcp/payNotify.ts）：支付宝到账 / 微信自报时提醒站长。全部可选，失败不影响订单。
+        # 邮件走预警同一发信地址，收件人缺省 ALERT_SELFTEST_TO；短信要短信服务（dysms）的签名 + 通知模板，
+        # 模板变量 item/amount/via，号码取 user 表 role=admin（PAY_NOTIFY_PHONES 可覆盖）。
+        DM_SMTP_HOST: ${env('DM_SMTP_HOST', '')}
+        DM_SMTP_USER: ${env('DM_SMTP_USER', '')}
+        DM_SMTP_PASS: ${env('DM_SMTP_PASS', '')}
+        ALERT_SELFTEST_TO: ${env('ALERT_SELFTEST_TO', '')}
+        PAY_NOTIFY_EMAIL: ${env('PAY_NOTIFY_EMAIL', '')}
+        PAY_NOTIFY_SMS_SIGN: ${env('PAY_NOTIFY_SMS_SIGN', '')}
+        PAY_NOTIFY_SMS_TEMPLATE: ${env('PAY_NOTIFY_SMS_TEMPLATE', '')}
+        # Iris run_code：隔离运行函数 iris-code-runner 的地址与调用令牌（deploy.yml 先部署它再注入）。缺任一则不提供该工具。
+        CODE_RUNNER_URL: ${env('CODE_RUNNER_URL', '')}
+        CODE_RUNNER_TOKEN: ${env('CODE_RUNNER_TOKEN', '')}
+        # 项目实战在线试用：试用入口函数地址与票据密钥（deploy.yml 先部署试用函数再注入）。缺任一则不发票据。
+        PROJECT_TRIAL_URL: ${env('PROJECT_TRIAL_URL', '')}
+        PROJECT_TRIAL_TICKET_SECRET: ${env('PROJECT_TRIAL_TICKET_SECRET', '')}
+        # 全站每天用在现场运行上的 token 上限，到顶当天不再放行（默认值在 service/project/trial.ts）
+        PROJECT_TRIAL_TOKEN_DAILY: ${env('PROJECT_TRIAL_TOKEN_DAILY', '')}
+        # 算法题 C / C++ / Java / Python 判题：独立函数 algo-judge 的地址与令牌（deploy.yml 先部署它并冒烟再注入）。缺任一则这几种语言提示暂不可用。
+        ALGO_JUDGE_URL: ${env('ALGO_JUDGE_URL', '')}
+        ALGO_JUDGE_TOKEN: ${env('ALGO_JUDGE_TOKEN', '')}
       triggers:
         - triggerName: httpTrigger
           triggerType: http
@@ -101,6 +136,155 @@ resources:
               - OPTIONS
               - HEAD
 
+  # ══ Iris 代码运行函数（run_code 工具）═════════════════════════════════
+  # 阿里云云沙箱是邀测，按方案的退路自建隔离运行（owner 2026-11-10 在卡片上确认部署）：
+  # 独立函数、关公网出站、不挂 VPC、不绑角色、除调用令牌外不带任何环境变量；单实例单并发；
+  # 用户代码再跑在受 Node 权限模型限制的子进程里。没配令牌时拒绝一切调用。
+  # 代码只有 runner/code-runner/server.js（零依赖），node 二进制由 workflow 打进 noderuntime/。
+  irisCodeRunner:
+    component: fc3
+    props:
+      region: cn-hangzhou
+      functionName: iris-code-runner
+      description: 'Iris run_code：隔离执行 JS/TS 片段（无公网、无密钥）'
+      runtime: custom.debian10
+      handler: index.handler
+      code: ./runner/code-runner
+      cpu: 0.5
+      memorySize: 512
+      diskSize: 512
+      timeout: 30
+      instanceConcurrency: 1
+      internetAccess: false
+      customRuntimeConfig:
+        command:
+          - noderuntime/bin/node
+          - server.js
+        port: 9000
+      environmentVariables:
+        CODE_RUNNER_TOKEN: ${env('CODE_RUNNER_TOKEN', '')}
+      triggers:
+        - triggerName: httpTrigger
+          triggerType: http
+          triggerConfig:
+            authType: anonymous
+            methods:
+              - GET
+              - POST
+
+  # ══ 算法题判题函数（C / C++ / Java / Python）═══════════════════════════
+  # 线上没有 Judge0，原先只有浏览器里能跑的 JS/TS 可以运行和提交。用户代码绝不进主函数：
+  # 独立函数、关公网出站、不挂 VPC、不绑角色、除调用令牌外不带任何环境变量；单实例单并发，
+  # deploy-algo-judge.sh 再把函数的预留并发设为 10（既封顶实例数，也不占用主函数的并发额度）。
+  # 编译和运行切到 nobody 用户并限 CPU / 内存 / 进程数 / 输出，说明见 runner/algo-judge/server.py。
+  # gcc 8 / JDK 21 / Python 3.12 由 build-toolchains.sh 打进 toolchains/（不进 git）。
+  algoJudge:
+    component: fc3
+    props:
+      region: cn-hangzhou
+      functionName: algo-judge
+      description: "algo-judge 算法题判题（C/C++/Java/Python，无公网、无密钥） rev ${env('ALGO_JUDGE_REV', 'dev')}"
+      runtime: custom.debian10
+      handler: index.handler
+      code: ./runner/algo-judge
+      cpu: 1
+      memorySize: 2048
+      diskSize: 512
+      timeout: 60
+      instanceConcurrency: 1
+      internetAccess: false
+      customRuntimeConfig:
+        command:
+          - toolchains/python/bin/python3
+          - -B
+          - server.py
+        port: 9000
+      environmentVariables:
+        JUDGE_TOKEN: ${env('ALGO_JUDGE_TOKEN', '')}
+      triggers:
+        - triggerName: httpTrigger
+          triggerType: http
+          triggerConfig:
+            authType: anonymous
+            methods:
+              - GET
+              - POST
+
+  # ══ 项目实战在线试用（两个函数，说明见 runner/project-trial/README.md）═══════════
+  # 沙箱：只执行命令。关公网出站、不挂 VPC、不绑角色、除调用令牌外不带任何环境变量；单实例单并发。
+  projectTrialSandbox:
+    component: fc3
+    props:
+      region: cn-hangzhou
+      functionName: project-trial-sandbox
+      description: '项目实战在线试用：隔离执行命令（无公网、无密钥）'
+      runtime: custom.debian10
+      handler: index.handler
+      code: ./runner/project-trial
+      cpu: 1
+      memorySize: 1024
+      diskSize: 512
+      timeout: 90
+      instanceConcurrency: 1
+      internetAccess: false
+      customRuntimeConfig:
+        command:
+          - pyruntime/bin/python3
+          - general-agent/trial/sandbox_server.py
+        port: 9000
+      environmentVariables:
+        SANDBOX_TOKEN: ${env('PROJECT_TRIAL_SANDBOX_TOKEN', '')}
+      triggers:
+        - triggerName: httpTrigger
+          triggerType: http
+          triggerConfig:
+            authType: anonymous
+            methods:
+              - GET
+              - POST
+
+  # 入口：验票据、跑 Agent 内核和模型调用、SSE 推送过程。这里不执行模型或用户决定的代码。
+  projectTrialBrain:
+    component: fc3
+    props:
+      region: cn-hangzhou
+      functionName: project-trial-brain
+      description: '项目实战在线试用：Agent 内核与模型调用，命令交给 project-trial-sandbox'
+      runtime: custom.debian10
+      handler: index.handler
+      code: ./runner/project-trial
+      cpu: 0.5
+      memorySize: 512
+      diskSize: 512
+      # 评测与自进化的试用一轮要跑十几次任务，比单次 Agent 运行长
+      timeout: 300
+      instanceConcurrency: 5
+      internetAccess: true
+      customRuntimeConfig:
+        command:
+          - pyruntime/bin/python3
+          - general-agent/trial/brain_server.py
+        port: 9000
+      environmentVariables:
+        OPENAI_BASE_URL: https://api.deepseek.com
+        OPENAI_API_KEY: ${env('LLM_API_KEY')}
+        LLM_MODEL: deepseek-flash
+        # DeepSeek 省略 thinking 时默认开启思考；试用要快，显式关闭
+        LLM_EXTRA_BODY: '{"thinking":{"type":"disabled"}}'
+        TRIAL_TICKET_SECRET: ${env('PROJECT_TRIAL_TICKET_SECRET', '')}
+        SANDBOX_URL: ${env('PROJECT_TRIAL_SANDBOX_URL', '')}
+        SANDBOX_TOKEN: ${env('PROJECT_TRIAL_SANDBOX_TOKEN', '')}
+        TRIAL_ALLOWED_ORIGINS: https://www.agent-journey.cn,https://agent-journey.cn
+      triggers:
+        - triggerName: httpTrigger
+          triggerType: http
+          triggerConfig:
+            authType: anonymous
+            methods:
+              - GET
+              - POST
+              - OPTIONS
+
   # ══ Personal OS 健康预警定时器 ══════════════════════════════════════
   # 只按时调 Web 函数 /pos/alerts/push 与 /pos/review/weekly/run（计算/去重/推送都在 Web 函数里）。
   # POS_API_BASE 由 deploy.yml 从 Web 函数 httpTrigger 公网地址注入。
@@ -109,7 +293,7 @@ resources:
     props:
       region: cn-hangzhou
       functionName: pos-alert-cron
-      description: 'Personal OS 健康：周一 09:00 周复盘（08:30/20:30 预警推送已关）'
+      description: 'Personal OS 健康：周一 09:00 周复盘（08:30/20:30 预警推送已关）；每 2 分钟预热 Web 函数'
       runtime: python3.10
       handler: index.handler
       cpu: 0.05
@@ -142,6 +326,13 @@ resources:
             cronExpression: '0 0 1 ? * MON'   # 北京周一 09:00：上一周（周一~周日）健康复盘
             enable: true
             payload: 'weekly'
+        - triggerName: warm
+          triggerType: timer
+          qualifier: LATEST
+          triggerConfig:
+            cronExpression: '0 0/2 * * * *'   # 每 2 分钟预热 Web 函数，消掉实例回收后的 5 秒冷启动（2026-11-13）
+            enable: true
+            payload: 'warm'
 
   # ══ invest-model 定时任务（盯盘/复盘等，从 GitHub Actions 迁来）═══════════
   # 与 fe-journey 完全解耦：独立代码包 / 独立环境变量 / 独立触发器 / 独立部署 job，
@@ -195,6 +386,11 @@ resources:
         ONCE_STEP: '3'
         # 套利模块开关（默认观察态 0；启用态由部署 env 注入 1）
         ARB_ENABLED: ${env('ARB_ENABLED', '0')}
+        # 对外预警推送通道（invest-model faas/jobs.py _dispatch_alerts）。缺省＝未开通：
+        # 预警只在站内可见，日更班次告警到 FaaS 告警 issue。DM_SMTP_HOST 空＝阿里云邮件推送。
+        DM_SMTP_HOST: ${env('DM_SMTP_HOST', '')}
+        DM_SMTP_USER: ${env('DM_SMTP_USER', '')}
+        DM_SMTP_PASS: ${env('DM_SMTP_PASS', '')}
       triggers:
         - triggerName: market-hours
           triggerType: timer
@@ -247,6 +443,13 @@ resources:
         PLAN_ARGS: ${env('PLAN_ARGS', '')}
         # 套利模块开关（默认观察态 0；启用态由部署 env 注入 1）
         ARB_ENABLED: ${env('ARB_ENABLED', '0')}
+        # 对外预警推送通道（invest-model faas/jobs.py _dispatch_alerts）。缺省＝未开通：
+        # 预警只在站内可见，日更班次告警到 FaaS 告警 issue。DM_SMTP_HOST 空＝阿里云邮件推送。
+        DM_SMTP_HOST: ${env('DM_SMTP_HOST', '')}
+        DM_SMTP_USER: ${env('DM_SMTP_USER', '')}
+        DM_SMTP_PASS: ${env('DM_SMTP_PASS', '')}
+        # 推送自检（alert_selftest）收件地址；空＝发给发信地址自己
+        ALERT_SELFTEST_TO: ${env('ALERT_SELFTEST_TO', '')}
       triggers:
         - triggerName: source-probe
           triggerType: timer
@@ -290,29 +493,48 @@ resources:
             cronExpression: '0 30 10 ? * MON-FRI'  # 北京 18:30 计划兜底哨兵②（双保险；已有计划则毫秒退出）
             enable: true
             payload: 'plan_watchdog'
+        - triggerName: index-universe-kick
+          triggerType: timer
+          qualifier: LATEST
+          triggerConfig:
+            # 北京 21:40 准点触发常见指数日更：写 invest-model 的 ops/index-universe.trigger，
+            # GitHub Actions 一两分钟内起跑（拉 41 个指数日线 + 算买卖点与位置提醒）。
+            # 原先只靠 Actions 定时，首个例行班次实测晚到 9 小时 21 分（2026-11-17），
+            # 再晚两个多小时就赶不上 09:00 那轮提醒分发；Actions 定时保留作兜底。
+            # 本任务自己不碰 tushare、不连库，秒级结束；Actions 侧 21:40 起跑在 16:45-20:00
+            # 窗口之外，invest-model 的窗口表不用改。
+            cronExpression: '0 40 13 ? * MON-FRI'
+            enable: true
+            payload: 'kick_index_universe'
         - triggerName: fear-intraday
           triggerType: timer
           qualifier: LATEST
           triggerConfig:
-            # 北京 10/11/13/14/15 点（UTC 2/3/5/6/7）盘中恐慌(近似)全市场快照；
-            # 任务内含交易时段/交易日守卫，非时段毫秒退出；日频收盘值不受影响。
-            cronExpression: '0 0 2,3,5,6,7 ? * MON-FRI'
+            # 每 5 分钟（北京 09:00-15:59）盘中恐慌(近似)全市场快照（腾讯免费源，不占 tushare 锁）；
+            # 任务内含交易时段/交易日守卫（09:30-11:30 / 13:00-15:00，一天 50 个快照），
+            # 非时段毫秒退出；日频收盘值不受影响。2026-11-01 owner：小时级→30 分钟级；
+            # 2026-11-03 owner：30 分钟级→5 分钟级（预警按日按档去重，频率提高不重复发信）。
+            cronExpression: '0 0/5 1-7 ? * MON-FRI'
             enable: true
             payload: 'fear_intraday'
         - triggerName: fear-panic-watch
           triggerType: timer
           qualifier: LATEST
           triggerConfig:
-            # 每 5 分钟（北京 09:00-15:59）恐慌密控哨兵：job 内先轻量查当日 fear_intraday，
-            # 仅当曾 ≥75 且最新 ≥70（密控态）才全市场加密重算、把小时级抬到 5 分钟级；
-            # 常态一次 SELECT 即毫秒退出（同 plan_watchdog 哨兵，空转成本可忽略）。纯监测不下单。
-            cronExpression: '0 0/5 1-7 ? * MON-FRI'
+            # 每 1 分钟（北京 09:00-15:59）恐慌密控哨兵：job 内先轻量查当日 fear_intraday，
+            # 仅当曾 ≥75（极度恐慌）且最新 ≥70（密控态）才全市场加密重算、把 5 分钟级抬到
+            # 1 分钟级；常态一次 SELECT 即毫秒退出（同 plan_watchdog 哨兵，空转成本可忽略）。
+            # 纯监测不下单。2026-11-01 owner：5 分钟→1 分钟（恐慌满格 100 另有特别提醒）。
+            cronExpression: '0 * 1-7 ? * MON-FRI'
             enable: true
             payload: 'fear_panic_watch'
         - triggerName: weekly-rebuild-review
           triggerType: timer
           qualifier: LATEST
           triggerConfig:
+            # 2026-11-03 owner 关闭投顾/个股（只留宽基跟车）：个股模型重建、影子回测、套利记分卡、
+            # 每周复盘都不再需要，定时器停用（代码保留，invoke.trigger 仍可手动跑）。
+            # 宽基/跟车/恐慌不依赖这一步（run_pipeline all 只重建个股模型，不拉行情）。
             cronExpression: '0 0 10 ? * SAT'       # 北京周六 18:00 全量重建→影子回测→复盘
-            enable: true
+            enable: false
             payload: 'weekly_rebuild_review'

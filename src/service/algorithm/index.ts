@@ -1,4 +1,4 @@
-import { Inject, Provide } from '@midwayjs/core';
+import { Config, Inject, Provide } from '@midwayjs/core';
 import { InjectEntityModel } from '@midwayjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { AlgorithmProblemEntity } from '../../entity/algorithm/problem';
@@ -8,11 +8,59 @@ import { AlgorithmProblemTagEntity } from '../../entity/algorithm/problemTag';
 import { AlgorithmSubmissionEntity } from '../../entity/algorithm/submission';
 import { AlgorithmCodeDraftEntity } from '../../entity/algorithm/codeDraft';
 import { AlgorithmProblemFlagEntity } from '../../entity/algorithm/problemFlag';
+import { UserEntity } from '../../entity/user';
+import { avatarSeedOf } from '../../common/avatar';
+import {
+  isRankingExcluded,
+  publicNickName,
+} from '../../common/leaderboard';
+import { displayNickName } from '../../common/nickname';
 import { Judge0ClientService } from './judge0Client';
+import {
+  runSandboxJudge,
+  sandboxJudgeConfigured,
+  supportsSandboxJudge,
+  testResultsForStorage,
+} from './sandboxJudge';
+import { RedisService } from '@midwayjs/redis';
+import {
+  CLIENT_JUDGE_UNSUPPORTED_MESSAGE,
+  ClientCaseResult,
+  gradeClientResults,
+  supportsClientJudge,
+} from '../../common/algorithmClientJudge';
+import { InterviewQuestionIndexService } from '../interview/questionIndex';
 import { R } from '../../common/base.error.utils';
+import { PublicProfileService } from '../publicProfile';
+import {
+  buildActivity,
+  buildProblemLists,
+  buildRecommendations,
+  computeStreak,
+  findSimilar,
+  matchInterviewRefs,
+  toDayKey,
+  InterviewRefs,
+  ProblemLite,
+  ProblemListMeta,
+} from '../../common/algorithmPractice';
+
+/** 面经引用匹配结果按面经索引版本缓存在进程内（索引本身 10 分钟失效）。 */
+let refsCache: { version: string; map: Map<string, InterviewRefs> } | null =
+  null;
+
+/** 服务端判题每人每分钟的上限（运行 + 提交合计） */
+const JUDGE_RATE_PER_MINUTE = 20;
 
 @Provide()
 export class AlgorithmService {
+  /** 内部/自测账号（与增长复盘同一份名单），不进刷题榜 */
+  @Inject()
+  publicProfileService: PublicProfileService;
+
+  @Config('growthInternalUserIds')
+  internalUserIds: string[];
+
   @InjectEntityModel(AlgorithmProblemEntity)
   problemModel: Repository<AlgorithmProblemEntity>;
 
@@ -34,8 +82,79 @@ export class AlgorithmService {
   @InjectEntityModel(AlgorithmProblemFlagEntity)
   problemFlagModel: Repository<AlgorithmProblemFlagEntity>;
 
+  @InjectEntityModel(UserEntity)
+  userModel: Repository<UserEntity>;
+
   @Inject()
   judge0ClientService: Judge0ClientService;
+
+  @Inject()
+  redisService: RedisService;
+
+  @Inject()
+  questionIndex: InterviewQuestionIndexService;
+
+  // ========== 题库快照 / 面经引用 ==========
+
+  /** 全部已发布题目 + 标签（三条小查询，题库不到百道，不做分页）。 */
+  async loadProblemsLite(): Promise<ProblemLite[]> {
+    const rows = await this.problemModel.find({
+      where: { status: 'published' },
+      select: ['id', 'slug', 'title', 'difficulty', 'orderNum', 'listSlugs'],
+      order: { orderNum: 'ASC', id: 'ASC' },
+    });
+    const tagsMap = await this.loadTagsMap(rows.map(p => p.id));
+    return rows.map(p => ({
+      id: String(p.id),
+      slug: p.slug,
+      title: p.title,
+      difficulty: p.difficulty,
+      orderNum: p.orderNum,
+      tags: tagsMap[p.id] || [],
+      listSlugs: p.listSlugs,
+    }));
+  }
+
+  private async loadTagsMap(problemIds: Array<string | number>) {
+    const tagsMap: Record<string, { id: string; name: string }[]> = {};
+    if (!problemIds.length) return tagsMap;
+    const relations = await this.problemTagModel.find({
+      where: { problemId: In(problemIds.map(Number)) },
+    });
+    const tagIds = [...new Set(relations.map(r => r.tagId))];
+    const tags = tagIds.length
+      ? await this.tagModel.find({ where: { id: In(tagIds.map(String)) } })
+      : [];
+    const tagMap = Object.fromEntries(tags.map(t => [t.id, t]));
+    for (const r of relations) {
+      if (!tagsMap[r.problemId]) tagsMap[r.problemId] = [];
+      if (tagMap[r.tagId])
+        tagsMap[r.problemId].push({
+          id: String(tagMap[r.tagId].id),
+          name: tagMap[r.tagId].name,
+        });
+    }
+    return tagsMap;
+  }
+
+  /**
+   * 题目 slug → 面经引用。面经索引取不到（本地无内容表等）时返回空表，不影响题库功能。
+   */
+  async getInterviewRefsMap(
+    problems?: ProblemLite[]
+  ): Promise<Map<string, InterviewRefs>> {
+    try {
+      const index = await this.questionIndex.load();
+      if (refsCache && refsCache.version === index.version)
+        return refsCache.map;
+      const list = problems || (await this.loadProblemsLite());
+      const map = matchInterviewRefs(list, index.index);
+      refsCache = { version: index.version, map };
+      return map;
+    } catch {
+      return refsCache?.map || new Map();
+    }
+  }
 
   // ========== 用户端 ==========
 
@@ -75,22 +194,8 @@ export class AlgorithmService {
       .take(pageSize)
       .getMany();
 
-    const problemIds = list.map(p => p.id);
-    const tagsMap: Record<string, any[]> = {};
-    if (problemIds.length) {
-      const relations = await this.problemTagModel.find({
-        where: { problemId: In(problemIds.map(Number)) },
-      });
-      const tagIds = [...new Set(relations.map(r => r.tagId))];
-      const tags = tagIds.length
-        ? await this.tagModel.find({ where: { id: In(tagIds.map(String)) } })
-        : [];
-      const tagMap = Object.fromEntries(tags.map(t => [t.id, t]));
-      for (const r of relations) {
-        if (!tagsMap[r.problemId]) tagsMap[r.problemId] = [];
-        if (tagMap[r.tagId]) tagsMap[r.problemId].push(tagMap[r.tagId]);
-      }
-    }
+    const tagsMap = await this.loadTagsMap(list.map(p => p.id));
+    const refs = await this.getInterviewRefsMap();
 
     return {
       list: list.map(p => ({
@@ -102,6 +207,8 @@ export class AlgorithmService {
         acceptCount: p.acceptCount,
         submitCount: p.submitCount,
         tags: tagsMap[p.id] || [],
+        interviewCount: refs.get(p.slug)?.count || 0,
+        listSlugs: Array.isArray(p.listSlugs) ? p.listSlugs : [],
       })),
       total,
       page,
@@ -126,6 +233,25 @@ export class AlgorithmService {
       ? await this.tagModel.find({ where: { id: In(tagIds.map(String)) } })
       : [];
 
+    // 面经引用与相似题：任一步失败都不影响题目本身的加载
+    let interviewRefs: InterviewRefs | null = null;
+    let similar: Array<{ slug: string; title: string; difficulty: string }> =
+      [];
+    try {
+      const all = await this.loadProblemsLite();
+      const refs = await this.getInterviewRefsMap(all);
+      interviewRefs = refs.get(problem.slug) || null;
+      const me = all.find(p => p.slug === problem.slug);
+      if (me)
+        similar = findSimilar(me, all).map(p => ({
+          slug: p.slug,
+          title: p.title,
+          difficulty: p.difficulty,
+        }));
+    } catch {
+      /* 练习中心的附加信息，失败静默 */
+    }
+
     return {
       ...problem,
       sampleCases: sampleCases.map(tc => ({
@@ -134,6 +260,8 @@ export class AlgorithmService {
       })),
       tags,
       relatedArticles: problem.relatedArticles || [],
+      interviewRefs,
+      similar,
     };
   }
 
@@ -144,6 +272,70 @@ export class AlgorithmService {
 
   async getTags() {
     return this.tagModel.find({ order: { name: 'ASC' } });
+  }
+
+  /**
+   * 在服务端判题：配了 Judge0 用 Judge0（全部语言）；否则 C / C++ / Java / Python 交给独立判题函数
+   * algo-judge。都不行返回 null，由调用方决定走浏览器判题（JS/TS）还是提示不支持。
+   */
+  private async judgeOnServer(
+    language: string,
+    code: string,
+    cases: Array<{ input: string; expectedOutput: string }>,
+    userId: string
+  ): Promise<{
+    judgeResult: {
+      results: any[];
+      allPassed: boolean;
+      totalRuntime: number;
+      maxMemory: number;
+    };
+    status: string;
+  } | null> {
+    if (this.judge0ClientService.isConfigured()) {
+      const judgeResult = await this.judge0ClientService.runTestCases(
+        code,
+        language,
+        cases
+      );
+      let status = 'accepted';
+      if (!judgeResult.allPassed) {
+        const failedResult = judgeResult.results.find(r => !r.passed);
+        if (failedResult?.error) {
+          status = failedResult.error.includes('compilation')
+            ? 'compile_error'
+            : 'runtime_error';
+        } else {
+          status = 'wrong_answer';
+        }
+      }
+      return { judgeResult, status };
+    }
+    if (supportsSandboxJudge(language) && sandboxJudgeConfigured()) {
+      await this.checkJudgeRate(userId);
+      try {
+        const judgeResult = await runSandboxJudge(language, code, cases);
+        return { judgeResult, status: judgeResult.status };
+      } catch (e) {
+        throw R.error((e as Error).message);
+      }
+    }
+    return null;
+  }
+
+  /** 每人每分钟最多判 JUDGE_RATE_PER_MINUTE 次；Redis 出问题时放行，不挡正常使用。 */
+  private async checkJudgeRate(userId: string) {
+    let count = 0;
+    try {
+      const key = `algo:judge:rate:${userId}:${Math.floor(Date.now() / 60000)}`;
+      count = await this.redisService.incr(key);
+      if (count === 1) await this.redisService.expire(key, 120);
+    } catch {
+      return;
+    }
+    if (count > JUDGE_RATE_PER_MINUTE) {
+      throw R.error('运行太频繁了，请一分钟后再试');
+    }
   }
 
   async runCode(params: {
@@ -161,26 +353,24 @@ export class AlgorithmService {
 
     if (!sampleCases.length) throw R.error('该题目没有示例用例');
 
-    const judgeResult = await this.judge0ClientService.runTestCases(
-      code,
+    const judged = await this.judgeOnServer(
       language,
+      code,
       sampleCases.map(tc => ({
         input: tc.input,
         expectedOutput: tc.expectedOutput,
-      }))
+      })),
+      userId
     );
-
-    let status = 'accepted';
-    if (!judgeResult.allPassed) {
-      const failedResult = judgeResult.results.find(r => !r.passed);
-      if (failedResult?.error) {
-        status = failedResult.error.includes('compilation')
-          ? 'compile_error'
-          : 'runtime_error';
-      } else {
-        status = 'wrong_answer';
-      }
+    // 服务端判不了：JS/TS 由浏览器本地运行，其他语言如实告知
+    if (!judged) {
+      throw R.error(
+        supportsClientJudge(language)
+          ? '请刷新页面后重试（JavaScript / TypeScript 在浏览器内运行）'
+          : CLIENT_JUDGE_UNSUPPORTED_MESSAGE
+      );
     }
+    const { judgeResult, status } = judged;
 
     const submission = new AlgorithmSubmissionEntity();
     submission.type = 'run';
@@ -192,8 +382,11 @@ export class AlgorithmService {
     submission.runtime = judgeResult.totalRuntime;
     submission.memory = judgeResult.maxMemory;
     submission.errorMessage =
-      judgeResult.results.find(r => r.error)?.error || null;
-    submission.testResults = JSON.stringify(judgeResult.results);
+      String(judgeResult.results.find(r => r.error)?.error || '').slice(
+        0,
+        8000
+      ) || null;
+    submission.testResults = testResultsForStorage(judgeResult.results);
 
     await this.submissionModel.save(submission);
 
@@ -209,8 +402,9 @@ export class AlgorithmService {
     language: string;
     code: string;
     userId: string;
+    clientResults?: ClientCaseResult[];
   }) {
-    const { problemId, language, code, userId } = params;
+    const { problemId, language, code, userId, clientResults } = params;
 
     const problem = await this.problemModel.findOneBy({
       id: String(problemId),
@@ -224,24 +418,37 @@ export class AlgorithmService {
 
     if (!allCases.length) throw R.error('该题目没有测试用例');
 
-    const judgeResult = await this.judge0ClientService.runTestCases(
-      code,
-      language,
-      allCases.map(tc => ({
-        input: tc.input,
-        expectedOutput: tc.expectedOutput,
-      }))
-    );
+    const cases = allCases.map(tc => ({
+      input: tc.input,
+      expectedOutput: tc.expectedOutput,
+    }));
 
+    let judgeResult: {
+      results: any[];
+      allPassed: boolean;
+      totalRuntime: number;
+      maxMemory: number;
+    };
     let status = 'accepted';
-    if (!judgeResult.allPassed) {
-      const failedResult = judgeResult.results.find(r => !r.passed);
-      if (failedResult?.error) {
-        status = failedResult.error.includes('compilation')
-          ? 'compile_error'
-          : 'runtime_error';
-      } else {
-        status = 'wrong_answer';
+
+    const judged = await this.judgeOnServer(language, code, cases, userId);
+    if (judged) {
+      judgeResult = judged.judgeResult;
+      status = judged.status;
+    } else {
+      // 服务端判不了：JS/TS 先把全部用例发给浏览器跑，回传输出后由这里对照期望输出判
+      if (!supportsClientJudge(language)) {
+        throw R.error(CLIENT_JUDGE_UNSUPPORTED_MESSAGE);
+      }
+      if (!clientResults) {
+        return { needClientJudge: true, cases };
+      }
+      try {
+        const graded = gradeClientResults(cases, clientResults);
+        judgeResult = graded;
+        status = graded.status;
+      } catch (e) {
+        throw R.error((e as Error).message);
       }
     }
 
@@ -255,8 +462,11 @@ export class AlgorithmService {
     submission.runtime = judgeResult.totalRuntime;
     submission.memory = judgeResult.maxMemory;
     submission.errorMessage =
-      judgeResult.results.find(r => r.error)?.error || null;
-    submission.testResults = JSON.stringify(judgeResult.results);
+      String(judgeResult.results.find(r => r.error)?.error || '').slice(
+        0,
+        8000
+      ) || null;
+    submission.testResults = testResultsForStorage(judgeResult.results);
 
     await this.submissionModel.save(submission);
 
@@ -400,34 +610,240 @@ export class AlgorithmService {
     return map;
   }
 
-  // ========== 题单 ==========
+  // ========== 刷题榜 ==========
 
-  async getProblemLists(): Promise<{ slug: string; title: string; problemSlugs: string[] }[]> {
-    const LIST_META: Record<string, string> = {
-      'campus-hot': '校招高频',
-      'by-topic': '按知识点',
-      agent: 'Agent 专项',
-    };
+  /**
+   * 刷题榜（总榜）：按「累计提交通过的不同题目数」给登录用户排名，
+   * 2026-12-01 owner：产品生命周期只有几个月，不按月清零，全部时间累计。
+   * 同题数时先达到的人在前（最后一次通过时间早的在前）。
+   * 只算正式提交（type=submit），「运行」不算；inner join user 过滤掉已注销 / 脏数据。
+   * 隐私：只回昵称（长数字打码）/ 头像 / 名次 + isMe，不回手机号。
+   */
+  async getLeaderboard(userId: string | null) {
+    const rows: Array<{ userId: string; cnt: string }> =
+      await this.submissionModel
+        .createQueryBuilder('s')
+        .select('s.userId', 'userId')
+        .addSelect('COUNT(DISTINCT s.problemId)', 'cnt')
+        .addSelect('MAX(s.createTime)', 'lastAt')
+        .innerJoin(UserEntity, 'u', 'u.phoneNumber = s.userId')
+        .where('s.type = :type', { type: 'submit' })
+        .andWhere('s.status = :status', { status: 'accepted' })
+        .groupBy('s.userId')
+        .orderBy('cnt', 'DESC')
+        .addOrderBy('lastAt', 'ASC')
+        .limit(120)
+        .getRawMany();
 
-    const problems = await this.problemModel.find({
-      where: { status: 'published' },
-      select: ['slug', 'listSlugs'],
+    const ids = rows.map(r => r.userId);
+    const users = ids.length
+      ? await this.userModel.find({ where: { phoneNumber: In(ids) } })
+      : [];
+    const uMap = new Map(users.map(u => [u.phoneNumber, u]));
+
+    // 测试 / 巡检账号不上榜，名次按剩下的真实用户重排
+    const kept = rows
+      .filter(r => !isRankingExcluded(uMap.get(r.userId), this.internalUserIds))
+      .slice(0, 100);
+    // 公开个人主页地址：只给前 10 名（榜上展示的）里公开了主页的人
+    const slugs = await this.publicProfileService
+      .profileSlugs(kept.slice(0, 10).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map<string, string>());
+    const primary = await this.publicProfileService
+      .primaryBadges(kept.slice(0, 10).map(r => uMap.get(r.userId)).filter(Boolean))
+      .catch(() => new Map());
+    const ranked = kept.map((r, i) => {
+      const u = uMap.get(r.userId);
+      const isMe = !!userId && r.userId === userId;
+      return {
+        rank: i + 1,
+        nickName: isMe ? displayNickName(u) || '我' : publicNickName(u?.nickName, u),
+        avatar: u?.avatar || '',
+        avatarSeed: avatarSeedOf(u),
+        slug: slugs.get(r.userId) || null,
+        badge: primary.get(r.userId) || null,
+        count: Number(r.cnt),
+        isMe,
+      };
     });
 
-    const grouped: Record<string, string[]> = {};
-    for (const p of problems) {
-      const slugs: string[] = Array.isArray(p.listSlugs) ? p.listSlugs : [];
-      for (const ls of slugs) {
-        if (!grouped[ls]) grouped[ls] = [];
-        grouped[ls].push(p.slug);
+    let me: { rank: number | null; count: number } | null = null;
+    if (userId) {
+      const mine = ranked.find(r => r.isMe);
+      if (mine) {
+        me = { rank: mine.rank, count: mine.count };
+      } else {
+        const my = await this.submissionModel
+          .createQueryBuilder('s')
+          .select('COUNT(DISTINCT s.problemId)', 'cnt')
+          .where('s.userId = :userId', { userId })
+          .andWhere('s.type = :type', { type: 'submit' })
+          .andWhere('s.status = :status', { status: 'accepted' })
+            .getRawOne();
+        me = { rank: null, count: Number(my?.cnt || 0) };
       }
     }
 
-    return Object.entries(LIST_META).map(([slug, title]) => ({
-      slug,
-      title,
-      problemSlugs: grouped[slug] || [],
+    return {
+      period: 'all',
+      participants: ranked.length,
+      top: ranked.slice(0, 10),
+      me,
+    };
+  }
+
+  // ========== 题单 ==========
+
+  /**
+   * 题单：面经高频 / 校招高频 / 剑指 Offer / 知识点专题（自动）+ 后台人工题单。
+   * 此前三个固定题单从没填过 listSlugs、线上全是 0 题，改为自动生成兜底。
+   */
+  async getProblemLists(): Promise<ProblemListMeta[]> {
+    const problems = await this.loadProblemsLite();
+    const refs = await this.getInterviewRefsMap(problems);
+    return buildProblemLists(problems, refs);
+  }
+
+  // ========== 练习中心概览 ==========
+
+  /**
+   * 练习中心首页一次拿齐：进度、连续天数、近 12 周活跃、最近练习、今日推荐、题单进度。
+   * 未登录也能看（全部个人数据为空，推荐退化为「顺序往下练 + 面经高频」）。
+   */
+  async getOverview(userId: string | null) {
+    const problems = await this.loadProblemsLite();
+    const refs = await this.getInterviewRefsMap(problems);
+    const lists = buildProblemLists(problems, refs);
+    const byId = new Map(problems.map(p => [p.id, p]));
+    const today = toDayKey(new Date());
+
+    const totals = { total: problems.length, easy: 0, medium: 0, hard: 0 };
+    for (const p of problems)
+      if (p.difficulty in totals) (totals as any)[p.difficulty] += 1;
+
+    let statusMap: Record<string, 'accepted' | 'attempted'> = {};
+    let flags: Record<string, 'favorite' | 'redo'> = {};
+    let submissions: AlgorithmSubmissionEntity[] = [];
+    if (userId) {
+      [statusMap, flags] = await Promise.all([
+        this.getUserProblemStatuses(userId),
+        this.getUserFlags(userId),
+      ]);
+      submissions = await this.submissionModel.find({
+        where: { userId },
+        select: ['problemId', 'status', 'type', 'createTime'],
+        order: { createTime: 'DESC' },
+        take: 2000,
+      });
+    }
+
+    const solved = { total: 0, easy: 0, medium: 0, hard: 0 };
+    let attempted = 0;
+    for (const [pid, st] of Object.entries(statusMap)) {
+      const p = byId.get(String(pid));
+      if (!p) continue;
+      if (st === 'accepted') {
+        solved.total += 1;
+        if (p.difficulty in solved) (solved as any)[p.difficulty] += 1;
+      } else attempted += 1;
+    }
+
+    const submits = submissions.filter(s => s.type === 'submit');
+    const dayKeys = new Set(submits.map(s => toDayKey(s.createTime)));
+    const streak = computeStreak(dayKeys, today);
+    const activity = buildActivity(
+      submits.map(s => ({
+        createTime: s.createTime || new Date(),
+        status: s.status,
+      })),
+      today
+    );
+
+    // 最近练过的题（去重，按最近一次提交时间）
+    const recent: Array<{
+      slug: string;
+      title: string;
+      difficulty: string;
+      status: string;
+      at: Date;
+    }> = [];
+    const seen = new Set<number>();
+    for (const sub of submissions) {
+      if (seen.has(sub.problemId)) continue;
+      const p = byId.get(String(sub.problemId));
+      if (!p) continue;
+      seen.add(sub.problemId);
+      recent.push({
+        slug: p.slug,
+        title: p.title,
+        difficulty: p.difficulty,
+        status: statusMap[p.id] || 'attempted',
+        at: sub.createTime,
+      });
+      if (recent.length >= 5) break;
+    }
+
+    const lastAccepted = submits.find(s => s.status === 'accepted');
+    const recommendations = buildRecommendations({
+      problems,
+      statusMap,
+      flags,
+      refs,
+      lastAcceptedSlug: lastAccepted
+        ? byId.get(String(lastAccepted.problemId))?.slug
+        : null,
+    }).map(r => {
+      const p = problems.find(x => x.slug === r.slug)!;
+      return {
+        ...r,
+        title: p.title,
+        difficulty: p.difficulty,
+        tags: p.tags.map(t => t.name).slice(0, 3),
+        interviewCount: refs.get(p.slug)?.count || 0,
+      };
+    });
+
+    const bySlug = new Map(problems.map(p => [p.slug, p]));
+    const listsWithProgress = lists.map(l => ({
+      slug: l.slug,
+      title: l.title,
+      description: l.description,
+      kind: l.kind,
+      count: l.problemSlugs.length,
+      solved: l.problemSlugs.filter(sl => {
+        const p = bySlug.get(sl);
+        return p && statusMap[p.id] === 'accepted';
+      }).length,
     }));
+
+    // 弱项：有提交但没过的题所属标签（去重，按题数降序，最多 4 个）
+    const weak = new Map<string, number>();
+    for (const [pid, st] of Object.entries(statusMap)) {
+      if (st !== 'attempted') continue;
+      for (const t of byId.get(String(pid))?.tags || []) {
+        if (t.name === '剑指 Offer') continue;
+        weak.set(t.name, (weak.get(t.name) || 0) + 1);
+      }
+    }
+    const weakTags = [...weak.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([name, count]) => ({ name, count }));
+
+    return {
+      loggedIn: !!userId,
+      totals,
+      solved,
+      attempted,
+      streak,
+      activity,
+      recent,
+      recommendations,
+      lists: listsWithProgress,
+      weakTags,
+      interviewHotCount:
+        lists.find(l => l.slug === 'interview-hot')?.problemSlugs.length || 0,
+    };
   }
 
   // ========== 管理端 ==========
@@ -443,6 +859,7 @@ export class AlgorithmService {
     orderNum?: number;
     status?: string;
     tagIds?: number[];
+    listSlugs?: string[] | null;
   }) {
     const { tagIds, ...data } = params;
 
@@ -525,7 +942,11 @@ export class AlgorithmService {
 
   // ========== 收藏 / 标记重做 ==========
 
-  async toggleFlag(userId: string, slug: string, flag: 'favorite' | 'redo' | null) {
+  async toggleFlag(
+    userId: string,
+    slug: string,
+    flag: 'favorite' | 'redo' | null
+  ) {
     const existing = await this.problemFlagModel.findOneBy({ userId, slug });
     if (flag === null) {
       if (existing) await this.problemFlagModel.remove(existing);
@@ -544,7 +965,9 @@ export class AlgorithmService {
     return { slug, flag };
   }
 
-  async getUserFlags(userId: string): Promise<Record<string, 'favorite' | 'redo'>> {
+  async getUserFlags(
+    userId: string
+  ): Promise<Record<string, 'favorite' | 'redo'>> {
     const rows = await this.problemFlagModel.find({ where: { userId } });
     const map: Record<string, 'favorite' | 'redo'> = {};
     for (const row of rows) {
