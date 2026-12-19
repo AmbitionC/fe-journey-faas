@@ -25,7 +25,8 @@ import { R } from '../../common/base.error.utils';
  * 可选 SMS_TEMPLATE_LOGIN（默认 100001 登录/注册）、SMS_TEMPLATE_RESET（默认 100003
  * 重置密码）、SMS_DAILY_CAP。三项必填缺任一 ⟹ 功能视为未开通，前端不展示入口。
  */
-export type SmsScene = 'login' | 'reset';
+/** bind：小程序里给微信轻账号绑定手机号（service/auth/wx），用的是登录/注册那个模板，但用途单独记，登录码不能拿来绑定。 */
+export type SmsScene = 'login' | 'reset' | 'bind';
 
 export const SMS_LIMITS = {
   cooldownSec: 60,
@@ -85,6 +86,7 @@ export class SmsAuthService {
       templates: {
         login: (e.SMS_TEMPLATE_LOGIN || '').trim() || '100001',
         reset: (e.SMS_TEMPLATE_RESET || '').trim() || '100003',
+        bind: (e.SMS_TEMPLATE_LOGIN || '').trim() || '100001',
       },
       dailyCap:
         Number.isFinite(cap) && cap > 0 ? cap : SMS_LIMITS.globalDailyDefault,

@@ -20,10 +20,11 @@ import { InvestDbService } from '../service/invest/db';
 import { NoAuth } from '../decorator/noAuth';
 import { R } from '../common/base.error.utils';
 import { phone as phoneRule } from '../common/common.validate.rules';
-import { recordSignupSource } from '../common/signupSite';
+import { recordSignupSource, WX_MP_ORIGIN } from '../common/signupSite';
 import { clientIpFromCtx } from '../common/clientIp';
 import { ReferralService } from '../service/referral';
 import { randomNickName } from '../common/nickname';
+import { WxAuthService } from '../service/auth/wx';
 
 function assertPhone(v: unknown): string {
   const p = String(v || '').trim();
@@ -62,8 +63,82 @@ export class AuthHTTPService {
   @Inject()
   investDb: InvestDbService;
 
+  @Inject()
+  wxAuthService: WxAuthService;
+
   private clientIp(): string {
     return clientIpFromCtx(this.ctx);
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description:
+      '小程序登录：wx.login 的 code 换登录态；这个微信没登录过就建一个轻账号（见 common/wxAccount）',
+    functionName: 'wxLogin',
+    name: 'wxLogin',
+    path: '/auth/wx/login',
+    method: 'post',
+  })
+  @NoAuth()
+  async wxLogin(@Body(ALL) body: { code?: string }): Promise<any> {
+    const { userId, ...data } = await this.wxAuthService.login(
+      String(body?.code || '')
+    );
+    if (data.isNew) {
+      // 小程序请求不带 Origin，注册来源固定记成 mp（只用于统计）
+      await recordSignupSource(
+        (sql, params) => this.investDb.exec(sql, params),
+        userId,
+        WX_MP_ORIGIN
+      );
+    }
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description: '小程序绑定手机号：发短信验证码（须已用微信登录且还没绑定）',
+    functionName: 'wxSendCode',
+    name: 'wxSendCode',
+    path: '/auth/wx/sendCode',
+    method: 'post',
+  })
+  @NoAuth()
+  async wxSendCode(@Body(ALL) body: { phoneNumber?: string }): Promise<any> {
+    const phone = assertPhone(body?.phoneNumber);
+    await this.wxAuthService.sendBindCode(
+      (this.ctx as any).userInfo?.userId || '',
+      phone,
+      this.clientIp()
+    );
+    return { success: true, data: { cooldown: 60 } };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    description:
+      '小程序绑定手机号：核验证码后把轻账号的收藏、做题记录、会员时长并到手机号账号，并换发 token',
+    functionName: 'wxBindPhone',
+    name: 'wxBindPhone',
+    path: '/auth/wx/bindPhone',
+    method: 'post',
+  })
+  @NoAuth()
+  async wxBindPhone(
+    @Body(ALL) body: { phoneNumber?: string; code?: string }
+  ): Promise<any> {
+    const phone = assertPhone(body?.phoneNumber);
+    const data = await this.wxAuthService.bindPhone(
+      (this.ctx as any).userInfo?.userId || '',
+      phone,
+      String(body?.code || ''),
+      (this.ctx as any).token
+    );
+    if (data.isNew) {
+      await recordSignupSource(
+        (sql, params) => this.investDb.exec(sql, params),
+        phone,
+        WX_MP_ORIGIN
+      );
+    }
+    return { success: true, data };
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
