@@ -1,5 +1,7 @@
 import * as assert from 'assert';
 import * as crypto from 'crypto';
+import { readRelease } from '../src/service/project/source';
+import { OssService } from '../src/service/content/oss';
 import { ProjectHTTPService } from '../src/function/project';
 import { signTrialTicket, trialDay, trialQuotaKey, trialTokenKey, TRIAL_PROJECTS } from '../src/service/project/trial';
 
@@ -146,6 +148,106 @@ describe('项目实战源码下载', () => {
     const p2 = withOss(user);
     await assert.rejects(() => user.sourceDownload('general-agent'), (e: any) => e.status === 403 && /会员/.test(e.message));
     assert.deepStrictEqual([p1, p2], [[], []]);
+  });
+
+it('固定摘要的包沿用登录和会员检查，未授权时不访问对象存储', async () => {
+    for (const id of ['eval-evolve', 'data-agent', 'sre-agent', 'return-agent']) {
+      for (const [opts, status] of [[{ userId: '' }, 401], [{ member: false }, 403]] as const) {
+        const c = controller(opts).c;
+        await assert.rejects(() => c.sourceDownload(id, '1'.repeat(64)), (e: any) => e.status === status);
+      }
+    }
+  });
+
+  it('只签固定目录内的已验证版本，保留旧评测包', async () => {
+    const { c } = controller({ member: true });
+    const puts = withOss(c);
+    const sha = 'ab'.repeat(32);
+    const headers: string[][] = [];
+    c.ctx.set = ((k: string, v: string) => headers.push([k, v])) as any;
+    const reads: string[] = [];
+    (c.ossService as any).releaseMeta = async (key: string) => {
+      reads.push(key);
+      return { sha256: sha, size: 800, type: 'application/zip' };
+    };
+    for (const id of ['eval-evolve', 'data-agent', 'sre-agent', 'return-agent']) {
+      const key = 'project-source/' + id + '/released/' + sha + '.zip';
+      const r = await c.sourceDownload(id, sha);
+      assert.strictEqual(reads[reads.length - 1], key);
+      assert.strictEqual(r.data.url, 'https://fixture.invalid/' + key + '?e=3600&f=agent-journey-' + id + '.zip');
+      assert.strictEqual(r.data.size, 800);
+      assert.strictEqual(r.data.sha256, sha);
+    }
+    assert.deepStrictEqual(headers, Array(4).fill(['Cache-Control', 'private, no-store']));
+    assert.strictEqual(reads.length, 4);
+    assert.deepStrictEqual(puts, []);
+    fs.writeFileSync(path.join(root, 'project-source', 'eval-evolve.zip'), Buffer.from('PK-previous'));
+    const old = await c.sourceDownload('eval-evolve');
+    assert.strictEqual(old.data.size, 11);
+    assert.strictEqual(reads.length, 4);
+    assert.strictEqual(puts.length, 1);
+  });
+
+  it('未登记、混合类型、空摘要与路径片段在存储操作之前即被拒绝', async () => {
+    const c = controller({ member: true }).c;
+    const sha = 'a'.repeat(64);
+    for (const invalid of ['__proto__', 'constructor', '../data-agent', ['data-agent'], 'toString']) {
+      await assert.rejects(() => c.sourceDownload(invalid as any, sha), /还没有开放/);
+    }
+    for (const invalid of [undefined, '', sha.slice(1), sha.toUpperCase(), sha + '\n', '../' + sha, [sha]]) {
+      await assert.rejects(() => c.sourceDownload('data-agent', invalid as any), /版本/);
+    }
+    await assert.rejects(() => c.sourceDownload('general-agent', sha), /版本/);
+    await assert.rejects(() => c.sourceDownload('eval-evolve', ''), /版本/);
+  });
+
+  it('包缺失、摘要不符、大小异常、对象类型错误或超时都不签名，不回落到旧包', async () => {
+    const c = controller({ member: true }).c;
+    const sha = 'b'.repeat(64);
+    const good = { sha256: sha, size: 800, type: 'application/zip' };
+    for (const bad of [null, { ...good, size: -1 }, { ...good, size: 100_000_000 },
+                       { ...good, size: NaN }, { ...good, type: 'text/plain' },
+                       { ...good, sha256: '0'.repeat(64) }, 'timeout']) {
+      c.ossService = { releaseMeta: async () => {
+        if (bad === 'timeout') throw new Error('do not leak details');
+        return bad;
+      } } as any;
+      await assert.rejects(() => c.sourceDownload('eval-evolve', sha), /暂时不可用/);
+    }
+  });
+
+  it('只合并同时的读取，限制不同对象的并发数，失败和撤回不留缓存', async () => {
+    let finish: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    let loads = 0;
+    const fetch = async () => {
+      loads++;
+      await gate;
+      return { sha256: 'a'.repeat(64), size: 10, type: 'application/zip' };
+    };
+    const calls = Array.from({ length: 32 }, (_, i) => readRelease(String(i % 8), fetch));
+    assert.strictEqual(await readRelease('overflow', fetch), null);
+    finish!();
+    const results = await Promise.all(calls);
+    assert.ok(results.every(item => item?.size === 10));
+    assert.strictEqual(loads, 8);
+    assert.strictEqual(await readRelease('0', async () => null), null);
+    assert.strictEqual(await readRelease('0', async () => { throw new Error(); }), null);
+    assert.strictEqual((await readRelease('0', fetch))?.size, 10);
+    assert.strictEqual(loads, 9);
+  });
+
+  it('只有已发布的对象能拿到版本信息，撤回标记即时生效', async () => {
+    const oss = Object.create(OssService.prototype);
+    const meta = { sha256: 'b'.repeat(64), publication: 'released' };
+    oss.client = { head: async (key: string, options: any) => {
+      assert.strictEqual(key, 'example');
+      assert.strictEqual(options.timeout, 3000);
+      return { meta, res: { headers: { 'content-length': '100', 'content-type': 'application/zip' } } };
+    } };
+    assert.deepStrictEqual(await oss.releaseMeta('example'), { sha256: meta.sha256, size: 100, type: 'application/zip' });
+    meta.publication = 'withdrawn';
+    assert.strictEqual(await oss.releaseMeta('example'), null);
   });
 
   it('未登记的项目、代码包里没有 zip 时给出明确提示', async () => {

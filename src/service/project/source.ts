@@ -5,20 +5,24 @@ import * as path from 'path';
 /**
  * 项目实战「源码下载」（会员权益）。
  *
- * zip 由 scripts/sync-project-trial.sh 从 agent-journey-projects 仓库打出来、随本仓库提交
- * （project-source/<项目>.zip），和在线试用跑的是同一个提交的代码。下载时按内容哈希定对象名，OSS 上没有就以私有对象传一次，
- * 然后签发临时链接——公网直链不可达，和会员 PDF 是同一套做法。
+ * 老客户端按包名领取随函数发布的存量版本。带 release 的请求定位到项目自己的
+ * 不可变私有对象。发布前在私有仓验证包体，接口只核对元数据，不下载、不上传。
  */
 
 export interface SourceProject {
   /** 下载时另存为的文件名 */
   filename: string;
+  /** both 兼容存量页面。required 只接受前端明确引用的独立发行包。 */
+  pinned?: 'both' | 'required';
 }
 
-/** 已开放源码下载的项目。新增项目时在这里登记，并在 sync-project-trial.sh 里加上打包。 */
+/** 已开放源码下载的项目。只允许显式登记的项目。 */
 export const SOURCE_PROJECTS: Record<string, SourceProject> = {
   'general-agent': { filename: 'agent-journey-general-agent.zip' },
-  'eval-evolve': { filename: 'agent-journey-eval-evolve.zip' },
+  'eval-evolve': { filename: 'agent-journey-eval-evolve.zip', pinned: 'both' },
+  'data-agent': { filename: 'agent-journey-data-agent.zip', pinned: 'required' },
+  'sre-agent': { filename: 'agent-journey-sre-agent.zip', pinned: 'required' },
+  'return-agent': { filename: 'agent-journey-return-agent.zip', pinned: 'required' },
   'agent-sandbox': { filename: 'agent-journey-agent-sandbox.zip' },
 };
 
@@ -51,4 +55,21 @@ export function loadSourcePackage(projectId: string, root?: string): SourcePacka
   const pkg = { buf, objKey: `project-source/${projectId}/${digest}.zip` };
   cache.set(file, pkg);
   return pkg;
+}
+
+type ReleaseMeta = { sha256: string; size: number; type: string } | null;
+// 只合并进行中的同版本查询，不缓存校验结果。不同版本同时等待的 HEAD 数量也有上限。
+const inFlight = new Map<string, Promise<ReleaseMeta>>();
+
+export async function readRelease(key: string, load: () => Promise<ReleaseMeta>): Promise<ReleaseMeta> {
+  const pending = inFlight.get(key);
+  if (pending) return pending;
+  if (inFlight.size >= 8) return null;
+  const current = Promise.resolve().then(load).catch(() => null);
+  inFlight.set(key, current);
+  try {
+    return await current;
+  } finally {
+    inFlight.delete(key);
+  }
 }
