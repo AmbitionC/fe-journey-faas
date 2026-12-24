@@ -27,6 +27,7 @@ export const SOURCE_PROJECTS: Record<string, SourceProject> = {
 };
 
 export const SOURCE_URL_EXPIRES_SEC = 3600;
+export const RELEASE_URL_EXPIRES_SEC = 300;
 
 export function sourceZipPath(projectId: string, root: string = process.cwd()): string {
   return path.join(root, 'project-source', `${projectId}.zip`);
@@ -61,15 +62,22 @@ type ReleaseMeta = { sha256: string; size: number; type: string } | null;
 // 只合并进行中的同版本查询，不缓存校验结果。不同版本同时等待的 HEAD 数量也有上限。
 const inFlight = new Map<string, Promise<ReleaseMeta>>();
 
-export async function readRelease(key: string, load: () => Promise<ReleaseMeta>): Promise<ReleaseMeta> {
+// 一名会员的多个并发点击最多占用一个不同版本的查询。只保存进行中的映射。
+const readingByMember = new Map<string, string>();
+
+export async function readRelease(member: string, key: string, load: () => Promise<ReleaseMeta>): Promise<ReleaseMeta> {
+  const reading = readingByMember.get(member);
+  if (reading !== undefined) return reading === key ? inFlight.get(key) || null : null;
   const pending = inFlight.get(key);
   if (pending) return pending;
   if (inFlight.size >= 8) return null;
   const current = Promise.resolve().then(load).catch(() => null);
   inFlight.set(key, current);
+  readingByMember.set(member, key);
   try {
     return await current;
   } finally {
     inFlight.delete(key);
+    readingByMember.delete(member);
   }
 }

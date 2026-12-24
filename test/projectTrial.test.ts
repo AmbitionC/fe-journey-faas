@@ -174,7 +174,7 @@ it('固定摘要的包沿用登录和会员检查，未授权时不访问对象�
       const key = 'project-source/' + id + '/released/' + sha + '.zip';
       const r = await c.sourceDownload(id, sha);
       assert.strictEqual(reads[reads.length - 1], key);
-      assert.strictEqual(r.data.url, 'https://fixture.invalid/' + key + '?e=3600&f=agent-journey-' + id + '.zip');
+      assert.strictEqual(r.data.url, 'https://fixture.invalid/' + key + '?e=300&f=agent-journey-' + id + '.zip');
       assert.strictEqual(r.data.size, 800);
       assert.strictEqual(r.data.sha256, sha);
     }
@@ -225,16 +225,32 @@ it('固定摘要的包沿用登录和会员检查，未授权时不访问对象�
       await gate;
       return { sha256: 'a'.repeat(64), size: 10, type: 'application/zip' };
     };
-    const calls = Array.from({ length: 32 }, (_, i) => readRelease(String(i % 8), fetch));
-    assert.strictEqual(await readRelease('overflow', fetch), null);
+    const calls = Array.from({ length: 32 }, (_, i) => readRelease('u' + i, String(i % 8), fetch));
+    assert.strictEqual(await readRelease('next', 'overflow', fetch), null);
     finish!();
     const results = await Promise.all(calls);
     assert.ok(results.every(item => item?.size === 10));
     assert.strictEqual(loads, 8);
-    assert.strictEqual(await readRelease('0', async () => null), null);
-    assert.strictEqual(await readRelease('0', async () => { throw new Error(); }), null);
-    assert.strictEqual((await readRelease('0', fetch))?.size, 10);
+    assert.strictEqual(await readRelease('u0', '0', async () => null), null);
+    assert.strictEqual(await readRelease('u0', '0', async () => { throw new Error(); }), null);
+    assert.strictEqual((await readRelease('u0', '0', fetch))?.size, 10);
     assert.strictEqual(loads, 9);
+  });
+
+  it('单个会员连续请求不同摘要不会占满全部等待位，同一包可共用结果', async () => {
+    let finish: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const ok = { sha256: 'a'.repeat(64), size: 10, type: 'application/zip' };
+    const pending = readRelease('A', '1', async () => { await gate; return ok; });
+    const again = readRelease('A', '1', async () => null);
+    for (let i = 2; i < 12; i++) {
+      assert.strictEqual(await readRelease('A', String(i), async () => ok), null);
+    }
+    assert.strictEqual(await readRelease('B', '2', async () => ok), ok);
+    finish!();
+    assert.strictEqual(await pending, ok);
+    assert.strictEqual(await again, ok);
+    assert.strictEqual(await readRelease('A', '2', async () => ok), ok);
   });
 
   it('只有已发布的对象能拿到版本信息，撤回标记即时生效', async () => {

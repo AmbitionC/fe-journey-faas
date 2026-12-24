@@ -13,7 +13,7 @@ import {
   TRIAL_RUN_TTL_SEC, TrialProject, openTrialMessage, signTrialTicket, trialCallbackBase, trialClaimKey,
   trialConfigured, trialDailyLimit, trialDoneKey, trialQuotaKey, trialRunKey, trialTokenKey, trialTokenLimit, usageNumber,
 } from '../service/project/trial';
-import { SOURCE_PROJECTS, SOURCE_URL_EXPIRES_SEC, loadSourcePackage, readRelease } from '../service/project/source';
+import { SOURCE_PROJECTS, SOURCE_URL_EXPIRES_SEC, RELEASE_URL_EXPIRES_SEC, loadSourcePackage, readRelease } from '../service/project/source';
 import { OssService } from '../service/content/oss';
 import { IrisGuardService } from '../service/ai/irisGuard';
 import { EventLogEntity } from '../entity/eventLog';
@@ -229,7 +229,7 @@ export class ProjectHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
-    description: '项目实战源码下载（会员权益）：签发 1 小时临时链接',
+    description: '项目实战源码下载（会员权益），按版本签发限时链接',
     functionName: 'projectSourceDownload',
     name: 'projectSourceDownload',
     path: '/project/source/download',
@@ -253,15 +253,15 @@ export class ProjectHTTPService {
         throw R.error('未指定有效的源码版本，请刷新项目页面');
       }
       const key = 'project-source/' + projectId + '/released/' + release + '.zip';
-      const meta = await readRelease(key, () => this.ossService.releaseMeta(key));
+      const meta = await readRelease(String(userId), key, () => this.ossService.releaseMeta(key));
       if (!meta || meta.sha256 !== release || !Number.isSafeInteger(meta.size) ||
           meta.size <= 0 || meta.size > 32 * 1024 * 1024 || meta.type !== 'application/zip') {
         throw R.error('源码包暂时不可用，请稍后再试');
       }
       this.ctx.set('Cache-Control', 'private, no-store');
-      const url = this.ossService.signedUrl(key, SOURCE_URL_EXPIRES_SEC, project.filename).replace(/^http:\/\//, 'https://');
+      const url = this.ossService.signedUrl(key, RELEASE_URL_EXPIRES_SEC, project.filename).replace(/^http:\/\//, 'https://');
       return { success: true, data: { url, filename: project.filename, size: meta.size,
-        sha256: release, expiresInSec: SOURCE_URL_EXPIRES_SEC } };
+        sha256: release, expiresInSec: RELEASE_URL_EXPIRES_SEC } };
     }
 
     const pkg = loadSourcePackage(String(projectId), this.sourceRoot);
