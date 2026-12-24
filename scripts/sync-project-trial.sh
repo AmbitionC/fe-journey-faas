@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 把 agent-journey-projects 仓库里各项目的试用代码同步进 runner/project-trial/，
-# 并把每个项目整个打成会员下载用的 project-source/<项目>.zip（两者来自同一个提交）。
+# 旧版下载只维持既有入口。新版评测项目单独发布，不把新增课程或压缩包写入这个仓库。
 # 用法：bash scripts/sync-project-trial.sh <agent-journey-projects 的本地路径>
 # 试用函数部署的是这里的副本；源头在 agent-journey-projects，改代码请改那边再同步，不要直接改副本。
 set -euo pipefail
@@ -12,8 +12,24 @@ sync_project() {
   rm -rf "$DEST/$project"
   mkdir -p "$DEST/$project"
   for d in "$@"; do
-    cp -R "$SRC/$project/$d" "$DEST/$project/$d"
+    if [[ "$project" == eval-evolve ]]; then
+      # 原试用只更新本仓库已跟踪的白名单。新增运行时文件需单独审查并显式登记。
+      files=()
+      while IFS= read -r -d '' name; do
+        files+=("${name#"$DEST/"}")
+      done < <(git ls-files -z -- "$DEST/$project/$d/")
+      if [[ "${#files[@]}" -eq 0 ]]; then
+        echo "未找到试用文件清单: $project/$d" >&2
+        exit 1
+      fi
+      git -C "$SRC" archive HEAD -- "${files[@]}" | tar -x -C "$DEST"
+    else
+      cp -R "$SRC/$project/$d" "$DEST/$project/$d"
+    fi
   done
+  if [[ "$project" == eval-evolve ]]; then
+    return 0
+  fi
   # 会员下载的源码包：整个项目目录（含 README、测试、任务集），随主函数代码包发布
   mkdir -p project-source
   rm -f "project-source/$project.zip"

@@ -237,6 +237,23 @@ export class OssService {
     });
   }
 
+  /** 新版实战包不走内存缓存，单次 HEAD 最多等 3 秒，失败不影响其他模块。 */
+  async releaseMeta(key: string): Promise<{ sha256: string; size: number; type: string } | null> {
+    this.assertClient();
+    try {
+      const data: any = await this.client!.head(key, { timeout: 3000 });
+      if (data.meta?.publication !== 'released') return null;
+      const headers = data.res?.headers;
+      return {
+        sha256: data.meta?.sha256,
+        size: Number(headers?.['content-length']),
+        type: headers?.['content-type'],
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /** 读取任意对象元信息（供群二维码过期提醒等）；对象不存在返回 null */
   async rawMeta(objKey: string): Promise<{ lastModified: string } | null> {
     this.assertClient();

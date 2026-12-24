@@ -80,9 +80,30 @@ jobs:
   # ── fe-journey Web 函数（原有部署，逻辑不变，仅收窄为只部署 fcJourneyMain）──
   deploy:
     runs-on: ubuntu-latest
+    env:
+      PROJECT_SOURCE_ONLY: ${{ startsWith(github.event.head_commit.message, '[project-source-only]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # 实战包发布不触发模型、支付、判题、定时任务。仅接受单个受限的 squash 提交。
+      - name: Verify isolated project release
+        if: env.PROJECT_SOURCE_ONLY == 'true'
+        env:
+          PREVIOUS: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS"
+          git diff --name-only "$PREVIOUS" HEAD > /tmp/project-scope
+          test -s /tmp/project-scope
+          while IFS= read -r changed; do
+            case "$changed" in
+              .github/workflows/deploy.yml|scripts/sync-project-trial.sh|src/function/project.ts|src/service/content/oss.ts|src/service/project/source.ts|test/projectTrial.test.ts) ;;
+              *) echo "File outside project release scope"; exit 1 ;;
+            esac
+          done < /tmp/project-scope
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -122,6 +143,7 @@ jobs:
       # Iris run_code 的隔离运行函数：先部署并做隔离冒烟，通过后把地址/令牌写进 GITHUB_ENV 给主函数。
       # 失败不阻断主函数发布（主函数拿不到地址时自动不提供 run_code 工具）。
       - name: Deploy iris-code-runner (+ isolation smoke)
+        if: env.PROJECT_SOURCE_ONLY != 'true'
         continue-on-error: true
         env:
           SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
@@ -133,11 +155,13 @@ jobs:
       # 算法题判题函数（C / C++ / Java / Python）：先部署并冒烟，通过后把地址/令牌写进 GITHUB_ENV 给主函数。
       # 失败不阻断主函数发布（主函数拿不到地址时这几种语言照旧提示暂不可用）。判题代码没变时跳过打包上传。
       - name: Cache algo-judge toolchains
+        if: env.PROJECT_SOURCE_ONLY != 'true'
         uses: actions/cache@v4
         with:
           path: runner/algo-judge/toolchains
           key: algo-judge-toolchains-${{ hashFiles('runner/algo-judge/build-toolchains.sh', 'runner/algo-judge/deref_links.py') }}
       - name: Deploy algo-judge (+ smoke)
+        if: env.PROJECT_SOURCE_ONLY != 'true'
         continue-on-error: true
         env:
           SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
@@ -149,6 +173,7 @@ jobs:
       # 项目实战在线试用：先部署两个试用函数并冒烟（含真模型跑一遍示例任务），通过后把入口地址/票据密钥
       # 写进 GITHUB_ENV 给主函数。失败不阻断主函数发布（主函数拿不到地址时试用入口返回「暂时不可用」）。
       - name: Deploy project trial functions (+ smoke)
+        if: env.PROJECT_SOURCE_ONLY != 'true'
         continue-on-error: true
         env:
           SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
@@ -159,7 +184,18 @@ jobs:
 
       # FC 3.0 Web 函数：单函数 server.js，环境变量经 ${env('...')} 注入到函数
       - name: Deploy (FC3 web function)
+        if: env.PROJECT_SOURCE_ONLY != 'true'
         run: s fcJourneyMain deploy -y --access aliyun
+
+      - name: Deploy only web function code for project packages
+        if: env.PROJECT_SOURCE_ONLY == 'true'
+        run: |
+          set -euo pipefail
+          # fc3 的 --function code 不改配置、触发器或异步调用。工具接口变化时停止。
+          s fcJourneyMain deploy --help > /tmp/fc3-help
+          grep -q -- '--function' /tmp/fc3-help
+          test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA"
+          s fcJourneyMain deploy --function code -y --access aliyun
 
       # 打印函数公网地址（fcapp.run，前端 getApiDomain 使用）；只输出 URL 字段
       - name: Print function internet URL
@@ -193,6 +229,7 @@ jobs:
       # Personal OS 健康定时器（每天 08:30/20:30 预警、周一 09:00 周复盘）。
       # 公网地址取上一步输出；冒烟用 dryRun 真实调一次（只算不推），令牌/地址不对即变红。
       - name: Deploy pos-alert-cron (timer) + smoke
+        if: env.PROJECT_SOURCE_ONLY != 'true'
         env:
           POS_API_BASE: ${{ steps.function_url.outputs.url }}
         run: |
@@ -206,7 +243,7 @@ jobs:
       # 资源仓库的 Actions 被停用时，可通过一次带 [resync-content] 的发布提交
       # 使用本仓库已配置的运行时凭证，分批恢复 OSS 图片与最新知识目录。
       - name: Repair published knowledge content
-        if: contains(github.event.head_commit.message, '[resync-content]')
+        if: env.PROJECT_SOURCE_ONLY != 'true' && contains(github.event.head_commit.message, '[resync-content]')
         env:
           FUNCTION_URL: ${{ steps.function_url.outputs.url }}
           SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
@@ -333,9 +370,23 @@ jobs:
           grep -qi '^access-control-allow-credentials: true' /tmp/invest-captcha.headers
           node -e "const fs=require('fs'); const body=JSON.parse(fs.readFileSync('/tmp/invest-captcha.out','utf8')); if (!body || body.code !== 200 || !body.data?.id || !body.data?.imageBase64) throw new Error('invalid invest captcha response')"
 
+      - name: Smoke test guest source permissions
+        if: env.PROJECT_SOURCE_ONLY == 'true'
+        env:
+          FUNCTION_URL: ${{ steps.function_url.outputs.url }}
+        run: |
+          set -euo pipefail
+          for project in general-agent agent-sandbox eval-evolve data-agent sre-agent return-agent; do
+            code=$(curl -sS --max-time 15 -o /tmp/source-response -w '%{http_code}' \
+              -H 'Origin: https://www.agent-journey.cn' \
+              "$FUNCTION_URL/project/source/download?projectId=$project")
+            test "$code" = "401"
+          done
+
       # 支付宝收款自检：用线上同一套密钥查一笔不存在的订单，确认私钥/支付宝公钥/APPID 是同一套。
       # 结果写进本次运行的 Summary；只报非机密信息，失败也不阻断部署。
       - name: Alipay payment self-check
+        if: env.PROJECT_SOURCE_ONLY != 'true'
         continue-on-error: true
         env:
           FUNCTION_URL: ${{ steps.function_url.outputs.url }}
@@ -410,7 +461,7 @@ jobs:
   # ── invest-model 定时函数（盯盘/复盘等，独立 job：与 fe-journey 部署互不阻塞）──
   deploy-invest-scheduler:
     # 知识站专用发布不重部署投资定时函数；普通发布/手动运行保持原行为。
-    if: ${{ !contains(github.event.head_commit.message, '[journey-only]') }}
+    if: ${{ !startsWith(github.event.head_commit.message, '[project-source-only]') && !contains(github.event.head_commit.message, '[journey-only]') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
