@@ -1,7 +1,7 @@
 import fetch from 'node-fetch';
 import { DEEPSEEK_FLASH } from '../../config/llmModel';
 import { check, ResumeError } from './input';
-import { Selection, systemPrompt, Unit, validateSelection } from './prompt';
+import { Selection, systemPrompt, Unit, decodeSelection } from './prompt';
 
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 export const MODEL = DEEPSEEK_FLASH;
@@ -98,7 +98,7 @@ export function deepSeek(
         throw new ResumeError('OUTPUT');
       }
       return {
-        selection: validateSelection(parsed, units),
+        selection: decodeSelection(parsed, units),
         meta: {
           model: data.model,
           fingerprint:

@@ -1,7 +1,7 @@
 import { ResumeDocument, check, integer, keys } from '../input';
 
 /** Change the immutable version whenever rubric, aggregation or evidence semantics change. */
-export const PROMPT_VERSION = 'resume-2026-12-25.6';
+export const PROMPT_VERSION = 'resume-2026-12-25.7';
 export const SCHEMA_VERSION = 1;
 export const RUBRIC_VERSION = 'expression-1';
 export const weights = { focus: 25, project: 50, layout: 25 };
@@ -62,11 +62,11 @@ function closed(properties: Record<string, any>) {
   };
 }
 function rating(d: Dimension) {
-  return closed({
+  const fields = {
     score: { type: 'integer', minimum: 0, maximum: 100 },
     issue: { enum: diagnoses[d] },
-    ref: refSchema,
-  });
+  };
+  return closed(d === 'project' ? fields : { ...fields, ref: refSchema });
 }
 export const outputSchema = closed({
   focus: rating('focus'),
@@ -85,9 +85,11 @@ export const outputSchema = closed({
     }),
   },
 });
-export const example: Selection = {
+export const example: Omit<Selection, 'project'> & {
+  project: Omit<Assessment, 'ref'>;
+} = {
   focus: { score: 68, issue: 'generic', ref: '1.1' },
-  project: { score: 73, issue: 'outcome', ref: '3.1' },
+  project: { score: 73, issue: 'outcome' },
   layout: { score: 82, issue: 'structure', ref: '2.1' },
   projects: [
     {
@@ -105,7 +107,7 @@ export const systemPrompt = [
   role,
   ...Object.values(rubric),
   '每项独立 0 到 100 分。0–39 多数表述缺少依据，40–59 有要点但难核对，60–79 核心清晰仍有重要缺口，80–100 条理清晰且有具体依据。不要给总分。',
-  '三个维度分别选择有实质内容的证据。优先不同段落里的完整短句，避免只选标题。仅引用不超过 120 字且可用（eligible 为 true）的短句。选最多三个实际项目，按最值得改的排。首个 lead 必须等于 project.ref。没有项目则 projects=[]。',
+  '三个维度分别选择有实质内容的证据。优先不同段落里的完整短句，避免只选标题。仅引用不超过 120 字且可用（eligible 为 true）的短句。选最多三个实际项目，按最值得改的排。只对排在第一的项目作 project 评分与诊断，唯一主证据填在 projects[0].lead。project 只填 score 和 issue，不填 ref。没有项目则 project=null 且 projects=[]。',
   '在实习、科研、工作、课程与个人实践中识别项目。按 STAR/CAR 取同一项目同一 group 已有的任务、动作、结果证据，各自只选一个不同的短句。各证据须在 lead 前后 8 行之内。目标或计划不能算实际结果。没有证据为 null。不得跨项目拼接。若同句包含多项，只选最明确一项。',
   'question 选择最有用的追问方向。仅原文明示方案取舍、机会或风险时才在 strategy 引用相应证据供可选 SWOT 讨论，否则填 null。任务与行动必须来自同一经历。',
   '只输出符合以下 JSON Schema 的 JSON 对象，禁止 Markdown、解释和额外字段。',
@@ -192,6 +194,19 @@ export function modelInput(doc: ResumeDocument, units: Unit[]) {
         eligible,
       })),
   });
+}
+
+// The model names the main project evidence once. Preserve a single canonical
+// Selection for report generation and revalidate every reference, group and score.
+export function decodeSelection(raw: any, units: Unit[]): Selection {
+  keys(raw, ['focus', 'project', 'layout', 'projects'], 'OUTPUT');
+  if (raw.project === null) return validateSelection(raw, units);
+  keys(raw.project, ['score', 'issue'], 'OUTPUT');
+  check(Array.isArray(raw.projects) && raw.projects.length > 0, 'OUTPUT');
+  return validateSelection(
+    { ...raw, project: { ...raw.project, ref: raw.projects[0]?.lead } },
+    units
+  );
 }
 
 export function validateSelection(raw: any, units: Unit[]): Selection {

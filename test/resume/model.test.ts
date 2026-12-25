@@ -18,7 +18,11 @@ import { buildReport } from '../../src/service/resume/report';
 import { ReportVault } from '../../src/service/resume/vault';
 import { body, draft, selection } from './synthetic';
 
-function envelope(content = JSON.stringify(selection()), finish = 'stop') {
+function wire(s = selection()) {
+  const { score, issue } = s.project;
+  return { ...s, project: { score, issue } };
+}
+function envelope(content = JSON.stringify(wire()), finish = 'stop') {
   return {
     model: 'deepseek-flash',
     choices: [{ finish_reason: finish, message: { content } }],
@@ -386,6 +390,38 @@ describe('resume minimal input and evidence contract', () => {
 });
 
 describe('resume private DeepSeek transport', () => {
+  it('uses the first eligible project lead as the only rating reference on the wire', async () => {
+    const ask = async (candidate: unknown) => {
+      const client = deepSeek(
+        'fake',
+        async () =>
+          new Response(JSON.stringify(envelope(JSON.stringify(candidate))))
+      );
+      return (await client(input, units, new AbortController().signal))
+        .selection;
+    };
+    const noProject = { ...selection(), project: null, projects: [] };
+    assert.deepEqual(await ask(noProject), noProject);
+    assert.deepEqual(await ask(wire()), selection());
+    const multiple = wire();
+    multiple.projects.push({ ...multiple.projects[0], lead: '5.1' });
+    assert.equal((await ask(multiple)).project.ref, '4.1');
+    const duplicate = selection();
+    duplicate.project.ref = '5.1';
+    const withUnknown = wire();
+    withUnknown.projects[0].lead = '99.9';
+    for (const invalid of [
+      duplicate,
+      selection(), // a second ref is forbidden even if it agrees
+      withUnknown,
+      { ...wire(), projects: [] },
+      { ...wire(), project: null },
+      { ...wire(), project: { score: 101, issue: 'outcome' } },
+      { ...wire(), project: { score: 75, issue: 'made_up' } },
+    ])
+      await assert.rejects(ask(invalid), /OUTPUT/);
+  });
+
   it('uses official endpoint only, dedicated timeout, JSON, no tools, no hidden prompt log', async () => {
     assert.equal(
       configuredKey({ LLM_PROVIDER: 'dashscope', LLM_API_KEY: 'fake' }),
@@ -441,7 +477,7 @@ describe('resume private DeepSeek transport', () => {
       assert.equal(json.messages[1].content, payload);
       assert.equal(json.messages[0].content, systemPrompt);
       assert.ok(!('tools' in json));
-      return new Response(JSON.stringify(envelope(JSON.stringify(safe))));
+      return new Response(JSON.stringify(envelope(JSON.stringify(wire(safe)))));
     });
     const result = await client(
       payload,
