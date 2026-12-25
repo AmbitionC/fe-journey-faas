@@ -110,14 +110,13 @@ export class XhsDraftService {
     copy: Snapshot | ReturnType<typeof copyOf>,
     scope: Scope
   ) {
-    if (scope.channel !== 'interview') return;
+    if (scope.channel !== 'interview' || !copy.completeArticle) return;
     const numbered = [
       ...copy.body.matchAll(/^\s*(\d{1,3})[.、)）．]\s*\S/gm),
     ].map(m => Number(m[1]));
     if (
-      (numbered.length || copy.completeArticle) &&
-      (numbered.length !== copy.sources.length ||
-        numbered.some((n, i) => n !== i + 1))
+      numbered.length !== copy.sources.length ||
+      numbered.some((n, i) => n !== i + 1)
     )
       throw new DraftError(
         '编号题单需逐题对应原题，按 1 至 N 连续编号；请核对数量与原序'

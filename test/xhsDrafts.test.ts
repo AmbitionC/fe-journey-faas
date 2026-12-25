@@ -134,6 +134,22 @@ describe('私有日稿 / 图片和来源', function () {
     assert.deepStrictEqual(row.sources, [source]);
   });
 
+  it('旧稿或所选单题的编号答题步骤不等于整篇原题编号', async () => {
+    const { service } = fixture();
+    const body = '1、先核对剩余时间\n2、决定是否重试';
+    const saved = await service.command({ ...manual, body }, 'a');
+    assert.strictEqual(saved.body, body);
+    await service.upload(upload(0, 1), 'a');
+    await service.upload(upload(1, 2), 'a');
+    const approved = await service.command({ ...review, revision: 3 }, 'a');
+    assert.ok(approved.reviewed);
+    const other = { ...manual, slot: 2, body };
+    await assert.rejects(service.command({ ...other, completeArticle: source.articleKey }, 'a'), /编号题单/);
+    await assert.rejects(service.command({ ...other, completeArticle: source.articleKey, body: '2、原题' }, 'a'), /编号题单/);
+    const complete = await service.command({ ...other, completeArticle: source.articleKey, body: '1、' + source.question }, 'a');
+    assert.strictEqual(complete.completeArticle, source.articleKey);
+  });
+
   it('完整16题保持原序，完整声明拒绝缺题/乱序，流量帖单独记录人工依据', async () => {
     const { service } = fixture();
     const questions = Array.from({ length: 16 }, (_, i) => ({
