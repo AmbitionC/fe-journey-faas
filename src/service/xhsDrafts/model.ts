@@ -4,11 +4,19 @@ import { maskPhone } from '../annotation/admin';
 export type Channel = 'interview' | 'traffic';
 export type Scope = { day: string; channel: Channel; slot: number };
 export type Source = { articleKey: string; title: string; question: string };
+export type Evidence = {
+  kind: 'public-post' | 'observation';
+  url?: string;
+  note: string;
+};
+export const MAX_SOURCES = 50;
 export type Copy = {
   title: string;
   body: string;
   tags: string[];
   sources: Source[];
+  completeArticle?: string;
+  evidence?: Evidence;
   expected: number;
 };
 export type ImageRef = {
@@ -109,6 +117,32 @@ export function field(value: any, max: number, label: string) {
   return value.trim();
 }
 
+export function evidenceOf(
+  input: any,
+  channel: Channel,
+  manual: boolean
+): Evidence | undefined {
+  if (input == null) return undefined;
+  if (!manual || channel !== 'traffic')
+    throw new DraftError('私人观察依据仅用于人工流量帖');
+  const note = field(input.note, 500, '人工核对记录');
+  if (input.kind === 'observation' && !input.url)
+    return { kind: input.kind, note };
+  if (
+    input.kind === 'public-post' &&
+    typeof input.url === 'string' &&
+    input.url === input.url.trim() &&
+    /^https:\/\/www\.nowcoder\.com\/(?:discuss\/[0-9]{1,24}|feed\/main\/detail\/[a-f0-9]{32})$/.test(
+      input.url
+    )
+  ) {
+    return { kind: input.kind, url: input.url, note };
+  }
+  throw new DraftError(
+    '仅记录已人工核对的牛客公开原帖链接（不含参数）或自主观察'
+  );
+}
+
 export function copyOf(input: any, sources: Source[]): Copy {
   const title = field(input.title, 20, '标题');
   const body = field(input.body, 2000, '正文');
@@ -159,6 +193,8 @@ export function publicRow(row: RecordRow) {
     body: s.body,
     tags: s.tags,
     sources: s.sources,
+    completeArticle: s.completeArticle,
+    evidence: s.evidence,
     expected: s.expected,
     images: s.images.map(({ id, format, size, width, height }) => ({
       id,

@@ -11,6 +11,8 @@ import {
   Failure,
   failureLabels,
   field,
+  evidenceOf,
+  MAX_SOURCES,
   orderedImages,
   publicRow,
   MAX_IMAGES,
@@ -62,13 +64,18 @@ export class XhsDraftService {
     return matches;
   }
 
-  private async verifySources(input: unknown): Promise<Source[]> {
-    if (!Array.isArray(input) || input.length > 6)
-      throw new DraftError('最多选择 6 道面经原题');
-    if (!input.length) return [];
+  private async verifySources(
+    input: unknown,
+    completeArticle?: unknown
+  ): Promise<Source[]> {
+    if (!Array.isArray(input) || input.length > MAX_SOURCES)
+      throw new DraftError(
+        '最多选择 50 道面经原题；超限请分篇，不可截断后标为完整'
+      );
+    if (!input.length && completeArticle == null) return [];
     const { index } = await this.questionIndex.load();
     const seen = new Set<string>();
-    return input.map(item => {
+    const verified = input.map(item => {
       const article = index.find(a => a.articleKey === item?.articleKey);
       const match = article?.questions.find(q => q.question === item?.question);
       if (!match || !article)
@@ -82,6 +89,39 @@ export class XhsDraftService {
         question: match.question,
       };
     });
+    if (completeArticle != null) {
+      const article = index.find(a => a.articleKey === completeArticle);
+      if (
+        !article ||
+        !article.questions.length ||
+        article.questions.length !== verified.length ||
+        verified.some(
+          (q, i) =>
+            q.articleKey !== completeArticle ||
+            q.question !== article.questions[i].question
+        )
+      )
+        throw new DraftError('完整题单必须逐题绑定该面经的全部原题并保持原序');
+    }
+    return verified;
+  }
+
+  private requireCoverage(
+    copy: Snapshot | ReturnType<typeof copyOf>,
+    scope: Scope
+  ) {
+    if (scope.channel !== 'interview') return;
+    const numbered = [
+      ...copy.body.matchAll(/^\s*(\d{1,3})[.、)）．]\s*\S/gm),
+    ].map(m => Number(m[1]));
+    if (
+      (numbered.length || copy.completeArticle) &&
+      (numbered.length !== copy.sources.length ||
+        numbered.some((n, i) => n !== i + 1))
+    )
+      throw new DraftError(
+        '编号题单需逐题对应原题，按 1 至 N 连续编号；请核对数量与原序'
+      );
   }
 
   async list(query: any) {
@@ -115,7 +155,7 @@ export class XhsDraftService {
           reviewed: !!reviewed,
           at,
           status,
-          sourceCount: sources.length,
+          sourceCount: sources.length + Number(!!row.snapshot.evidence),
           tagCount: row.snapshot.tags.length,
         };
       }),
@@ -209,8 +249,15 @@ export class XhsDraftService {
     const { action } = input;
     if (action === 'daily') {
       // Retry the same manifest after a lost response, even after subsequent manual edits.
-      const sources = await this.verifySources(input.sources);
+      const sources = await this.verifySources(
+        input.sources,
+        input.completeArticle
+      );
+      evidenceOf(input.evidence, scope.channel, false);
       const copy = copyOf(input, sources);
+      if (input.completeArticle != null)
+        copy.completeArticle = input.completeArticle;
+      this.requireCoverage(copy, scope);
       const hashes: string[] = input.hashes;
       if (
         !sources.length ||
@@ -304,7 +351,14 @@ export class XhsDraftService {
       );
     }
     if (action === 'save') {
-      const copy = copyOf(input, await this.verifySources(input.sources));
+      const copy = copyOf(
+        input,
+        await this.verifySources(input.sources, input.completeArticle)
+      );
+      const evidence = evidenceOf(input.evidence, scope.channel, true);
+      if (input.completeArticle != null)
+        copy.completeArticle = input.completeArticle;
+      this.requireCoverage(copy, scope);
       const images = orderedImages(
         input.imageIds,
         current?.images || [],
@@ -314,6 +368,8 @@ export class XhsDraftService {
         await this.append(scope, old, actor, action, {
           ...(current || blank()),
           ...copy,
+          completeArticle: copy.completeArticle,
+          evidence,
           images,
           manual: true,
           reviewed: undefined,
@@ -326,7 +382,8 @@ export class XhsDraftService {
       throw new DraftError('请先保存草稿');
     if (
       !current.title ||
-      !current.sources.length ||
+      (!current.sources.length &&
+        !(scope.channel === 'traffic' && current.evidence)) ||
       !current.tags.length ||
       !current.expected ||
       current.images.length !== current.expected ||
@@ -344,7 +401,9 @@ export class XhsDraftService {
       current.images.some((image, i) => image.digest !== seen[i])
     )
       throw new DraftError('预览与当前版本不一致，请重新载入并逐张核对', 409);
-    await this.verifySources(current.sources);
+    await this.verifySources(current.sources, current.completeArticle);
+    evidenceOf(current.evidence, scope.channel, current.manual);
+    this.requireCoverage(current, scope);
     await this.verifyAssets(scope, old, actor);
     const at = new Date().toISOString();
     if (action === 'review') {

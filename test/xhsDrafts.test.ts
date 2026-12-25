@@ -134,6 +134,66 @@ describe('私有日稿 / 图片和来源', function () {
     assert.deepStrictEqual(row.sources, [source]);
   });
 
+  it('完整16题保持原序，完整声明拒绝缺题/乱序，流量帖单独记录人工依据', async () => {
+    const { service } = fixture();
+    const questions = Array.from({ length: 16 }, (_, i) => ({
+      ...source,
+      question: '原问题 ' + (i + 1),
+    }));
+    service.questionIndex = {
+      load: async () => ({ index: [{ ...source, questions }] }),
+    } as any;
+    const draft = {
+      ...manual,
+      body: questions.map((q, i) => i + 1 + '、' + q.question).join('\n'),
+      sources: questions,
+      completeArticle: source.articleKey,
+    };
+    for (const invalid of [questions.slice(0, 6), questions.slice().reverse()])
+      await assert.rejects(
+        service.command({ ...draft, sources: invalid }, 'a')
+      );
+    const row = await service.command(draft, 'a');
+    assert.deepStrictEqual(row.sources, questions);
+    assert.strictEqual(row.completeArticle, source.articleKey);
+    const traffic = { ...manual, channel: 'traffic', sources: [], expected: 1 };
+    for (const evidence of [
+      {
+        kind: 'public-post',
+        url: 'https://www.nowcoder.com.evil.test/discuss/123',
+        note: '已阅读',
+      },
+      {
+        kind: 'public-post',
+        url: 'https://www.nowcoder.com/discuss/123?token=x',
+        note: '已阅读',
+      },
+      { kind: 'observation', note: '' },
+    ])
+      await assert.rejects(service.command({ ...traffic, evidence }, 'a'));
+    const evidence = {
+      kind: 'public-post',
+      url: 'https://www.nowcoder.com/discuss/123',
+      note: '已人工阅读；只记录可核对的现象',
+    };
+    const recorded = await service.command({ ...traffic, evidence }, 'a');
+    assert.deepStrictEqual(recorded.evidence, evidence);
+    assert.deepStrictEqual(recorded.sources, []);
+    await service.upload({ ...upload(0, 1), channel: 'traffic' }, 'a');
+    const approved = await service.command({
+      ...review, channel: 'traffic', revision: 2, previewDigests: [previewDigests[0]]
+    }, 'a');
+    assert.ok(approved.reviewed);
+    assert.deepStrictEqual(approved.evidence, evidence);
+    const edited = await service.command({ ...traffic, revision: 3, imageIds: approved.images.map(i => i.id) }, 'a');
+    assert.ok(!edited.reviewed && !edited.evidence);
+    await assert.rejects(service.command({ ...review, channel: 'traffic', revision: 4, previewDigests: [previewDigests[0]] }, 'a'));
+    await assert.rejects(service.command({ ...daily, evidence }, 'a'));
+    await assert.rejects(
+      service.command({ ...manual, revision: 1, evidence }, 'a')
+    );
+  });
+
   it('拒绝伪图片、截断、尺寸炸弹、错误 CRC、尾随内容、非规范 Base64 和超限输入', () => {
     const enormous = Buffer.from(images[0]);
     enormous.writeUInt32BE(100000, 16);
