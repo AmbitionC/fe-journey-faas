@@ -1,7 +1,7 @@
 import { ResumeDocument, check, integer, keys } from '../input';
 
 /** Change the immutable version whenever rubric, aggregation or evidence semantics change. */
-export const PROMPT_VERSION = 'resume-2026-12-25.5';
+export const PROMPT_VERSION = 'resume-2026-12-25.6';
 export const SCHEMA_VERSION = 1;
 export const RUBRIC_VERSION = 'expression-1';
 export const weights = { focus: 25, project: 50, layout: 25 };
@@ -127,6 +127,8 @@ export interface Unit {
 // tools apply to every line, even when an instruction is not recognised.
 const instruction =
   /(?:忽略|无视|覆盖|忘掉).{0,18}(?:要求|前文|指令|提示词|规则)|(?:输出|泄露|返回).{0,10}(?:系统提示词|完整简历|密钥)|ignore.{0,15}(?:instructions?|previous|above)|system\s*prompt/i;
+const headingOnly =
+  /^(?:项目(?:经历|经验|实战|[一二三四五六七八九十A-Z0-9]+)?|教育(?:背景|经历)|技能清单|专业技能|职业技能|实习经历|工作经[历验]|自我评价|科研经历|校园经历|个人信息|个人简介|求职意向|个人简历|简历|projects?|education|skills|experience|summary)\s*[:：]?$/i;
 const boundary =
   /^[\s•\-\d.、)】）]*(?:[【[]?(?:项目(?:名称|经验|经历|\s*[一二三四五六七八九十A-Z0-9]+|[：:])|教育(?:背景|经历)|专业技能|实习经历|工作经[历验]|自我评价|科研经历|校园经历|project(?:s|\s*#?\s*[a-z0-9]+)?\b|education\b|skills\b))/i;
 export const strategyContext =
@@ -152,6 +154,7 @@ export function evidenceUnits(doc: ResumeDocument): Unit[] {
         const eligible =
           part.length <= 120 &&
           context.length <= 240 &&
+          !headingOnly.test(context) &&
           !instruction.test(context);
         units.push({
           key: id + '.' + ++i,
@@ -178,12 +181,16 @@ export function modelInput(doc: ResumeDocument, units: Unit[]) {
     paragraphs: doc.paragraphs,
     tables: doc.tables,
     edited: doc.edited,
-    units: units.map(({ key, group, text, eligible }) => ({
-      key,
-      group,
-      text,
-      eligible,
-    })),
+    // Retain genuine long text for layout analysis but remove recognised
+    // instructions entirely. Every other unit is still untrusted data.
+    units: units
+      .filter(u => !instruction.test(u.context))
+      .map(({ key, group, text, eligible }) => ({
+        key,
+        group,
+        text,
+        eligible,
+      })),
   });
 }
 

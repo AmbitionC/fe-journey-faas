@@ -171,6 +171,23 @@ function concise(text: string) {
   return revised.trim() || text;
 }
 
+// Remove only an isolated, complete self-description at the start. Do
+// not rewrite contrast, scope, negation or the following factual clause.
+function withoutFiller(text: string) {
+  const rest = text.replace(
+    /^(?:(?:自我评价|个人优势)\s*[:：]\s*)?(?:(?:工作)?认真负责|善于沟通|学习能力强|责任心强|吃苦耐劳)[，,；;。]\s*/u,
+    ''
+  );
+  if (
+    rest === text ||
+    !/协助|参与|整理|开发|实现|编写|测试|排查|搭建|负责|设计|维护|验证|记录/u.test(
+      rest
+    )
+  )
+    return null;
+  return rest;
+}
+
 function layoutEvidence(doc: ResumeDocument) {
   const chars = doc.blocks.reduce(
     (n, b) => n + b.text.replace(/\s/g, '').length,
@@ -311,7 +328,28 @@ export function buildReport(
       const action =
         projects.find(p => p.action && p.action.id !== projects[0]?.lead.id)
           ?.action || projects[0]?.action;
-      if (
+      const fact = rate.issue === 'generic' && withoutFiller(source.text);
+      const duplicate =
+        rate.issue === 'duplicate' &&
+        units.find(
+          u =>
+            u.eligible &&
+            u.id !== ref.id &&
+            u.context === source.text &&
+            doc.blocks.find(b => b.id === u.id)?.text === u.context
+        );
+      if (fact) {
+        tip = '去掉句首没有证据的自评，保留同句里的实际行动和限制条件。';
+        after = '• ' + fact;
+      } else if (
+        duplicate &&
+        doc.blocks.find(b => b.id === ref.id)?.text === source.text
+      ) {
+        supporting = [citation(duplicate)];
+        tip =
+          '两处文字相同。确认是同一件事后，保留另一处，删去本行。如果是不同经历，请分别写清场景。';
+        after = '';
+      } else if (
         (rate.issue === 'generic' || rate.issue === 'stack') &&
         action &&
         action.text !== source.text
@@ -323,7 +361,9 @@ export function buildReport(
         after = '• ' + concise(action.text);
         supporting = [action];
       } else if (rate.issue === 'duplicate') {
-        after = single;
+        tip =
+          '核对相似内容是否指同一件事。若相同，只保留下面一条。不同经历请保留各自的上下文。';
+        after = '• ' + concise(source.text);
       } else if (rate.issue === 'generic') {
         // The empty replacement means deleting the redundant line.
         after = '';

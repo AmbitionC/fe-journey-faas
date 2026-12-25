@@ -130,7 +130,7 @@ function identifiableHeader(text: string, id: number): boolean {
   )
     return false;
   return (
-    /^(?:[\u3400-\u9fff·]{2,4}|[A-Z][a-z]+ [A-Z][a-z]+)(?:[ |·｜-]+|的)(?:个人简历|简历|应聘|求职|前端|后端|全栈|开发|工程师|Java|Agent|AI|算法|[|｜])/i.test(
+    /^(?:[\u3400-\u9fff·]{2,4}|[A-Z][a-z]+ [A-Z][a-z]+)(?:[ |·｜丨/—–-]+|的)(?:个人简历|简历|应聘|求职|前端|后端|全栈|开发|研发|软件|测试|运维|产品|设计|数据|实习|应届|工程师|Java|Agent|AI|算法|Engineer|Developer|Designer|[|｜])/i.test(
       text
     ) ||
     /^[\u3400-\u9fff·]{2,5}$/.test(text.replace(/\s/g, '')) ||
