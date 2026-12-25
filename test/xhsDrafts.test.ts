@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { tmpdir } from 'os';
 import { XhsDraftHTTPService } from '../src/function/xhsDrafts';
-import { imageBytes, cleanImage } from '../src/service/xhsDrafts/assets';
+import { imageBytes, cleanImage, prepareImage } from '../src/service/xhsDrafts/assets';
 import { scopeOf, sha } from '../src/service/xhsDrafts/model';
 import { content, fixture, image, plan, scope, source } from './xhsDrafts.fixture';
 const { runDaily, shanghaiDay, client: makeClient, fromDirectory } = require('../scripts/xhs-daily.cjs');
@@ -21,7 +21,24 @@ const upload = (i: number, revision: number, mode = 'manual') => ({
   dataBase64: images[i].toString('base64'),
 });
 
-describe('私有日稿 / 管理员边界', () => {
+describe('私有日稿 / 图片资源上限', () => {
+  it('同稿同图复用在途解码，超额请求可重试，失败释放名额', async function () {
+    this.timeout(10000);
+    const first = prepareImage(images[0], 'fixture');
+    assert.strictEqual(prepareImage(images[0], 'fixture'), first);
+    const invalid = prepareImage(Buffer.alloc(64), 'fixture');
+    await Promise.all([
+      assert.rejects(prepareImage(images[1], 'other'), { status: 503 }),
+      assert.rejects(invalid, { status: 400 }),
+      first.then(r => assert.deepStrictEqual(r, cleanImage(images[0], 'fixture'))),
+    ]);
+    const retry = await prepareImage(images[1], 'other');
+    assert.deepStrictEqual(retry, cleanImage(images[1], 'other'));
+  });
+});
+
+describe('私有日稿 / 管理员边界', function () {
+  this.timeout(10000);
   for (const method of ['list', 'detail', 'image', 'sources', 'upload', 'command']) {
     it(`${method} 对无会话、伪造角色及普通用户均在触达存储前拒绝`, async () => {
       for (const [role, expected] of [
@@ -92,7 +109,8 @@ describe('私有日稿 / 管理员边界', () => {
   });
 });
 
-describe('私有日稿 / 图片和来源', () => {
+describe('私有日稿 / 图片和来源', function () {
+  this.timeout(10000);
   it('限制日期、栏目、篇序、标题、来源、图片指针与重复标签', async () => {
     const { service } = fixture();
     for (const day of ['2026-02-29', '2026-1-1', '2025-13-08'])
@@ -185,7 +203,9 @@ describe('私有日稿 / 图片和来源', () => {
   });
 });
 
-describe('私有日稿 / 重入与人工记录', () => {
+describe('私有日稿 / 重入与人工记录', function () {
+  // These tests run multiple real workers with TypeScript registration in sequence.
+  this.timeout(15000);
   it('同日并发提交只调用一次生成回调，队列逐次复验，跨进程占用时不运行', async () => {
     const { api } = fixture();
     let count = 0;

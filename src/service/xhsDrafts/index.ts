@@ -2,7 +2,7 @@ import { Inject, Provide } from '@midwayjs/core';
 import { randomUUID } from 'crypto';
 import { InterviewQuestionIndexService } from '../interview/questionIndex';
 import { maskPhone } from '../annotation/admin';
-import { XhsDraftAssets, cleanImage, imageBytes } from './assets';
+import { XhsDraftAssets, prepareImage, imageBytes } from './assets';
 import { XhsDraftStore } from './store';
 import {
   Action,
@@ -410,11 +410,16 @@ export class XhsDraftService {
     if (!same && s.images.length >= s.expected)
       throw new DraftError('已达到计划张数，请先调整计划或移除旧图');
 
-    let result: ReturnType<typeof cleanImage>;
+    let result: Awaited<ReturnType<typeof prepareImage>>;
     try {
-      result = cleanImage(raw, s.folder);
+      result = await prepareImage(raw, s.folder);
     } catch (err) {
-      await this.failed(scope, old, actor, 'image');
+      await this.failed(
+        scope,
+        old,
+        actor,
+        err.status === 400 ? 'image' : 'processing'
+      );
       throw err;
     }
     const { image, bytes } = result;

@@ -1,102 +1,53 @@
 import { Provide } from '@midwayjs/core';
-import * as jpeg from 'jpeg-js';
+import { Worker } from 'worker_threads';
 import { OssService } from '../content/oss';
 import { DraftError, ImageRef, sha } from './model';
+import { badImage, cleanImage } from './codec';
 
-const png = require('pngjs').PNG.sync;
-const LIMIT = 4 * 1024 * 1024;
-const MAX_PIXELS = 8000000;
-const badImage = () =>
-  new DraftError(
-    '请上传完整的 PNG 或 JPG 静态图片（128 至 4096 像素，不超过 800 万像素、4 MB）'
-  );
+export { imageBytes, cleanImage } from './codec';
 
-function dimensions(width: number, height: number) {
-  if (
-    Math.min(width, height) < 128 ||
-    Math.max(width, height) > 4096 ||
-    width * height > MAX_PIXELS
-  )
-    throw badImage();
-}
+type Encoded = ReturnType<typeof cleanImage>;
+const processing = new Map<string, Promise<Encoded>>();
+const busy = () => new DraftError('图片处理暂不可用，请稍后重试', 503);
 
-// Bound the decoder before inflation. Reject duplicate headers, animations and trailers.
-function validatePng(buf: Buffer) {
-  if (
-    buf.readUInt32BE(8) !== 13 ||
-    buf.toString('latin1', 12, 16) !== 'IHDR' ||
-    buf[28] !== 0 ||
-    buf[24] !== 8
-  )
-    throw badImage();
-  dimensions(buf.readUInt32BE(16), buf.readUInt32BE(20));
-  for (let offset = 33; offset + 12 <= buf.length; ) {
-    const name = buf.toString('latin1', offset + 4, offset + 8);
-    const length = buf.readUInt32BE(offset);
-    offset += length + 12;
-    if (name === 'IHDR' || name === 'acTL') throw badImage();
-    if (name === 'IEND') {
-      if (length || offset !== buf.length) throw badImage();
-      return;
-    }
-  }
-  throw badImage();
-}
-
-export function imageBytes(data: unknown): Buffer {
-  if (typeof data !== 'string' || data.length > 4 * Math.ceil(LIMIT / 3))
-    throw badImage();
-  const buf = Buffer.from(data, 'base64');
-  if (buf.length < 40 || buf.length > LIMIT || buf.toString('base64') !== data)
-    throw badImage();
-  return buf;
-}
-
-export function cleanImage(
-  buf: Buffer,
-  folder: string
-): { image: ImageRef; bytes: Buffer } {
-  try {
-    const isPng = buf
-      .subarray(0, 8)
-      .equals(Buffer.from('89504e470d0a1a0a', 'hex'));
-    if (isPng) validatePng(buf);
-    else if (
-      buf.readUInt16BE(0) !== 0xffd8 ||
-      buf.readUInt16BE(buf.length - 2) !== 0xffd9
-    )
-      throw badImage();
-    const { data, width, height } = isPng
-      ? png.read(buf, { checkCRC: true })
-      : jpeg.decode(buf, {
-          tolerantDecoding: false,
-          maxMemoryUsageInMB: 128,
-          maxResolutionInMP: 8,
-        });
-    dimensions(width, height);
-    // Re-encode only pixel data. No client filenames, comments, EXIF/GPS or ancillary data.
-    const pixels = { data, width, height };
-    const bytes: Buffer = isPng
-      ? png.write(pixels)
-      : jpeg.encode(pixels, 95).data;
-    if (bytes.length > LIMIT) throw badImage();
-    const digest = sha(bytes);
-    // An opaque ID is scoped per draft and cannot be reused as a preview digest.
-    return {
-      bytes,
-      image: {
-        id: sha(folder + ':' + digest),
-        digest,
-        original: sha(buf),
-        format: isPng ? 'png' : 'jpeg',
-        size: bytes.length,
-        width,
-        height,
-      },
-    };
-  } catch {
-    throw badImage();
-  }
+// Limit CPU work on the shared web function. Never fall back to decoding on the event loop.
+export function prepareImage(raw: Buffer, folder: string) {
+  const key = folder + ':' + sha(raw);
+  const existing = processing.get(key);
+  if (existing) return existing;
+  if (processing.size >= 2) return Promise.reject<Encoded>(busy());
+  const task = new Promise<Encoded>((resolve, reject) => {
+    const entry = require.resolve('./codec');
+    const worker = new Worker(entry, {
+      env: {},
+      // Only the source-level tests use ts-node. FC runs the compiled sibling.
+      execArgv: entry.endsWith('.ts')
+        ? [
+            '--no-experimental-strip-types',
+            '-r',
+            'ts-node/register/transpile-only',
+          ]
+        : [],
+      resourceLimits: { maxOldGenerationSizeMb: 192 },
+      workerData: { raw, folder },
+    });
+    const timer = setTimeout(() => void worker.terminate(), 12000);
+    let answer: Encoded | null | undefined;
+    worker.once('message', result => {
+      answer = result;
+    });
+    worker.once('error', () => {
+      answer = undefined;
+    });
+    worker.once('exit', code => {
+      clearTimeout(timer);
+      if (code || answer === undefined) return reject(busy());
+      if (!answer) return reject(badImage());
+      resolve({ image: answer.image, bytes: Buffer.from(answer.bytes) });
+    });
+  }).finally(() => processing.delete(key));
+  processing.set(key, task);
+  return task;
 }
 
 const keyFor = (folder: string, image: ImageRef) =>

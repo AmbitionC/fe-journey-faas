@@ -50,6 +50,7 @@ export const failureLabels = {
   source: '面经来源未核实',
   copy: '文案生成失败',
   image: '配图未生成或文件校验失败',
+  processing: '配图处理暂不可用，可稍后重试',
   storage: '私有图片写入或读取失败',
   write: '草稿写入失败',
 };
