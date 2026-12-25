@@ -12,6 +12,13 @@ on:
 # 因此两个 job 都需要暴露全部环境变量名（缺的 secret 解析为空串，不阻断部署）。
 env:
   # fe-journey Web 函数
+  # Parsing s.yaml requires all names. Only the Web deploy step receives resume credentials.
+  RESUME_MODE: ''
+  RESUME_REPORT_KEY: ''
+  RESUME_DEEPSEEK_API_KEY: ''
+  RESUME_FREE_DAILY: ''
+  RESUME_MEMBER_DAILY: ''
+  RESUME_MAX_ATTEMPTS: ''
   LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
   LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
   LLM_MODEL: ${{ secrets.LLM_MODEL }}
@@ -185,6 +192,13 @@ jobs:
       # FC 3.0 Web 函数：单函数 server.js，环境变量经 ${env('...')} 注入到函数
       - name: Deploy (FC3 web function)
         if: env.PROJECT_SOURCE_ONLY != 'true'
+        env:
+          RESUME_MODE: ${{ vars.RESUME_MODE }}
+          RESUME_REPORT_KEY: ${{ secrets.RESUME_REPORT_KEY }}
+          RESUME_DEEPSEEK_API_KEY: ${{ secrets.RESUME_DEEPSEEK_API_KEY }}
+          RESUME_FREE_DAILY: ${{ vars.RESUME_FREE_DAILY }}
+          RESUME_MEMBER_DAILY: ${{ vars.RESUME_MEMBER_DAILY }}
+          RESUME_MAX_ATTEMPTS: ${{ vars.RESUME_MAX_ATTEMPTS }}
         run: s fcJourneyMain deploy -y --access aliyun
 
       - name: Deploy only web function code for project packages
