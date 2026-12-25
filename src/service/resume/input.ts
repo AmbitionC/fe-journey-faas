@@ -95,21 +95,50 @@ export function validId(x: unknown): x is string {
   );
 }
 
+// Recognise terms only on the spaced NFKC copy. The separator prevents
+// adjacent labels joining up. Keep the original text for every other check.
+function labelProbe(text: string) {
+  // A literal network or street address makes the whole match ambiguous.
+  if (
+    /(?:\d{1,3}\.){3}\d{1,3}|(?:[\da-f]{1,4}:){2}|::[\da-f]|街道|小区|号楼|\b(?:street|avenue|road|lane|blvd)\b/i.test(
+      text
+    )
+  )
+    return text;
+  // Require an operation or a cache directive with a clear end. In
+  // particular, never exempt a field followed by an assignment or value.
+  return text
+    .replace(
+      /(?<![\w-])ip(?:v[46])? *地址(?:解析|校验)(?= *(?:[,.。;!?、] *)?(?:$|并|增加|新增|补了|补充|完成))/gi,
+      ' ; '
+    )
+    .replace(
+      /(?<![\w-])(?:ip(?:v[46])? +address +(?:parsing|validation|resolution)|cache(?:-control)? +max-age +(?:rules?|directives?))(?= *(?:$|[.,;!?。] *$)|[,;]? +(?:and|or|with)\b)/gi,
+      ' ; '
+    );
+}
+
 // A second, fail-closed check, independent of the browser's redaction. Never echo a match.
 export function sensitive(text: string): boolean {
-  const s = text.normalize('NFKC').replace(/[\s\u200b-\u200f\ufeff]/gu, '');
+  const normalized = text.normalize('NFKC');
+  const s = normalized.replace(/[\s\u200b-\u200f\ufeff]/gu, '');
+  const labels = labelProbe(normalized).replace(/[\p{Pd}_./·•、|]/gu, ' ');
   return (
+    /(?:地址|住址|年龄|年纪)/.test(labels.replace(/\s/g, '')) ||
+    /(?:^|[^a-z0-9])(?:a\s*g\s*e|a\s*d\s*d\s*r\s*e\s*s\s*s)(?![a-z])/i.test(
+      labels
+    ) ||
     /@|(?:https?|ftp|file|data|javascript):|www\.|(?:[a-z0-9_-]+\.)+(?:com|cn|net|org|io|me)\b/i.test(
       s
     ) ||
-    /(?:\d[-().+]*){9,}|(?:^|\D)[EeGg]\d{8}(?:\D|$)|[0-9]{1,3}岁|(?:年龄|年纪|籍贯|户籍|祖籍|户口|生源地|出生|生日|婚姻|婚育|未婚|已婚|性别|民族|国籍|身份证|证件号|护照|姓名|名字|电话|手机号|微信号|住址|地址|居住地|现居|常住地|所在地|联系方式|联系人|邮箱|邮编|政治面貌|社保|驾照|准考证|学号|我叫|个人照片|证件照|头像)/.test(
+    /(?:\d[-().+]*){9,}|(?:^|\D)[EeGg]\d{8}(?:\D|$)|[0-9]{1,3}岁|(?:年龄|年纪|籍贯|户籍|祖籍|户口|生源地|出生|生日|婚姻|婚育|未婚|已婚|性别|民族|国籍|身份证|证件号|护照|姓名|名字|电话|手机号|微信号|住址|居住地|现居|常住地|所在地|联系方式|联系人|邮箱|邮编|政治面貌|社保|驾照|准考证|学号|我叫|个人照片|证件照|头像)/.test(
       s
     ) ||
     /(?:省|市|区|县).{1,16}(?:路|街道|小区|弄|号楼)|(?:路|街|巷)\d+号/.test(
       s
     ) ||
-    /(?:^|[\s|,;])(?:name|age|born|dob|hometown|address|tel|phone|passport|e-?mail|weixin|wechat|gender|sex|nationality|mobile|date of birth|place of birth|birthplace|cell|contact|ssn|qq|id card)(?:\s*[:：=]|\s+|$)|(?:\d{1,3})\s*(?:years? old|y\/o)\b/i.test(
-      text.normalize('NFKC')
+    /(?:^|[\s|,;])(?:name|born|dob|hometown|tel|phone|passport|e-?mail|weixin|wechat|gender|sex|nationality|mobile|date of birth|place of birth|birthplace|cell|contact|ssn|qq|id card)(?:\s*[:：=]|\s+|$)|(?:\d{1,3})\s*(?:years? old|y\/o)\b/i.test(
+      normalized
     ) ||
     /\b\d{1,6}\s+[\w .-]+\s(?:st|street|ave|avenue|road|rd|lane|blvd)\b|(?:微信|手机)\s*[:：= ]|^(?:男|女|male|female)$/i.test(
       text

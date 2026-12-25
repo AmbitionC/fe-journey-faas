@@ -88,6 +88,77 @@ describe('resume minimal input and evidence contract', () => {
     }
   });
 
+  it('accepts technical actions intact without trusting browser flags', () => {
+    const b = body();
+    b.document.flags = [];
+    const facts = [
+      '我在发布回滚中修复 IP 地址解析，补了 6 个回归用例。',
+      'I added a cache max-age rule and confirmed six regression cases.',
+      '修复IP地址解析并补充了六个回归用例。',
+      '为 IPv6 地址校验增加了两组边界测试。',
+      'I fixed IP address parsing and added six regression checks.',
+      'I fixed IPv4 address resolution and checked the fallback.',
+      '检查 IP 地址解析 ，完成了六个用例。',
+      'I added a Cache-Control max-age directive and verified the response.',
+    ];
+    for (const fact of facts) {
+      b.document.blocks[0].text = fact;
+      assert.equal(sensitive(fact), false);
+      assert.equal(parseInput(b).document.blocks[0].text, fact);
+    }
+  });
+  it('refuses mixed or split personal labels independent of any client redaction', () => {
+    const b = body();
+    b.document.flags = [];
+    for (const text of [
+      '年龄：23 岁',
+      '住址：示例街道',
+      '地址：示例街道',
+      'Age: 23',
+      'Address: Example Street',
+      '修复 IP 地址解析，地 址：示例街道',
+      '修复 IP 地址解析，年龄：23 岁',
+      'I added a cache max-age rule. (Age: 23)',
+      'I added a cache max-age rule. 【Ａ ｇ ｅ】２３',
+      'I fixed IP address parsing. /Address: Example Street',
+      'IP 地址解析，示例街道',
+      'I fixed IP address parsing, Example Street',
+      'I added a cache max-age rule, 23',
+      'IP 地址解析，示例花园2幢',
+      'IP 地址解析，示例市示例区',
+      'I fixed IP address parsing, Example Drive',
+      'I added a cache max-age rule, (23)',
+      '地-址：示例街道',
+      'A.G.E: 23',
+      'IP 地址解析，住·址：示例街道',
+      'I added a cache max-age rule and verified it. A.G.E: 23',
+      'I added a cache max-age=23',
+      '我修复 IP 地 址解析，补了 6 个用例。',
+      'VIP 地址解析，补了六个测试。',
+      'nocache max-age rule and tested coverage.',
+      'IP 地址解析，2001:db8::1',
+      'Age23',
+      'cache max-age: 23',
+      'cache max-age rule: 23',
+      'IP 地址解析：示例街道',
+      'IP 地址解析，192.0.2.1',
+      'IP 地址解析，10000000000',
+      'IP 地址解析，地\u200b址：示例街道',
+      'A g e：',
+      '【Address】',
+      'Address =',
+      'Home Address:',
+      'Age.',
+      '年龄/岁',
+      'Address /',
+      '地 址 —',
+      '【年龄】',
+    ]) {
+      b.document.blocks[0].text = text;
+      assert.ok(sensitive(text));
+      assert.throws(() => parseInput(b), /SENSITIVE/);
+    }
+  });
   it('does not send personal-field flags, owner or filename, or score the presence of fields', () => {
     const d = draft();
     d.flags = [];
