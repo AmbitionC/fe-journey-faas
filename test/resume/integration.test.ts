@@ -590,6 +590,46 @@ integration('resume HTTP / MySQL / Redis synthetic integration', function () {
     assert.equal((await history()).status, 429);
     assert.equal((await request('DELETE', d.requestId)).status, 200);
   });
+  it('clears expired content without list traffic, retaining active reports and budgets', async () => {
+    const stale = body(),
+      active = body();
+    await submit(stale);
+    await submit(active, b);
+    await db.query(
+      'UPDATE resume_analysis_report SET expires_ms=1 WHERE owner_hash=?',
+      [owner]
+    );
+    await db.query(
+      'UPDATE resume_analysis_budget SET updated_ms=1 WHERE owner_hash=?',
+      [owner]
+    );
+    assert.equal((await request('GET', stale.requestId)).status, 404);
+    const sql = readFileSync('scripts/maintenance/resume-expired.sql', 'utf8');
+    // The housekeeping script uses session-scoped @variables.
+    const runner = db.createQueryRunner();
+    try {
+      for (const stmt of sql
+        .replace(/^--.*$/gm, '')
+        .split(';')
+        .filter(s => s.trim()))
+        await runner.query(stmt);
+    } finally {
+      await runner.release();
+    }
+    assert.equal(await row(stale.requestId), undefined);
+    assert.equal(await budget(), undefined);
+    assert.equal((await request('GET', active.requestId, b)).status, 200);
+    assert.equal(
+      (
+        await db.query(
+          'SELECT successes FROM resume_analysis_budget WHERE owner_hash=?',
+          [vault.owner(ownerB)]
+        )
+      )[0].successes,
+      1
+    );
+  });
+
   it('rolls back and reapplies only the new schema', async () => {
     await migrate('down');
     assert.equal(

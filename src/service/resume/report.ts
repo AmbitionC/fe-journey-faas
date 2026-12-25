@@ -86,11 +86,37 @@ function citation(u: Unit) {
   check(u.eligible, 'OUTPUT');
   return { id: u.id, page: u.page, text: u.context };
 }
+function canJoin(doc: ResumeDocument, lead: Unit) {
+  const title = doc.blocks.find(b => b.id === lead.group);
+  return (
+    !!title &&
+    title.page === lead.page &&
+    !doc.tables &&
+    !(lead.page && doc.pages?.[lead.page - 1]?.columns) &&
+    /^[\s•\-\d.、)】）]*(?:【|\[)?(?:项目(?:名称|[一二三四五六七八九十A-Z0-9]+|[:：])|project\s*(?:#?\d+|[:：]))/i.test(
+      title.text
+    )
+  );
+}
 function projectDetail(
   p: Selection['projects'][number],
-  refs: Map<string, Unit>
+  refs: Map<string, Unit>,
+  doc: ResumeDocument
 ) {
-  const read = (key: string | null) => (key ? citation(refs.get(key)) : null);
+  const lead = refs.get(p.lead);
+  const read = (key: string | null) => {
+    if (!key) return null;
+    const unit = refs.get(key);
+    if (
+      unit.id !== lead.id &&
+      (doc.tables ||
+        lead.page !== unit.page ||
+        (lead.page && doc.pages[lead.page - 1].columns))
+    )
+      return null;
+    return citation(unit);
+  };
+  const strategy = read(p.strategy);
   const parts = {
     task: read(p.task),
     action: read(p.action),
@@ -114,13 +140,16 @@ function projectDetail(
   return {
     lead: read(p.lead),
     ...parts,
-    speech: lines.length
-      ? lines.map(t => t.replace(/[。.;；]+$/, '') + '。').join('\n')
-      : read(p.lead).text,
+    speech:
+      lines.length &&
+      (canJoin(doc, lead) ||
+        (uniqueLines.size === 1 && uniqueLines.has(lead.id)))
+        ? lines.map(t => t.replace(/[。.;；]+$/, '') + '。').join('\n')
+        : read(p.lead).text,
     question: questions[p.question],
-    strategy: p.strategy
+    strategy: strategy
       ? {
-          source: read(p.strategy),
+          source: strategy,
           question:
             '这项选择有哪些优势和限制？外部有哪些机会与风险？只讨论实际比较过的方案。',
         }
@@ -184,7 +213,7 @@ export function buildReport(
   units: Unit[]
 ) {
   const refs = new Map(units.map(u => [u.key, u]));
-  const projects = value.projects.map(p => projectDetail(p, refs));
+  const projects = value.projects.map(p => projectDetail(p, refs, doc));
   const layout = layoutEvidence(doc);
   const flags = doc.flags.map(f => ({
     name: fieldLabels[f.type],
@@ -260,7 +289,7 @@ export function buildReport(
       // Direct edits can juxtapose an adjacent task and action only under
       // an explicit section heading. Never stitch them into a causal claim.
       if (
-        ref.group &&
+        canJoin(doc, ref) &&
         p.task &&
         p.action?.id === source.id &&
         p.task.id === source.id - 1 &&
