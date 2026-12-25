@@ -630,6 +630,62 @@ integration('resume HTTP / MySQL / Redis synthetic integration', function () {
     );
   });
 
+  it('limits independent expiry batches to 200 reports and 100 inactive budgets, then drains to zero', async () => {
+    const runner = db.createQueryRunner();
+    const read = readFileSync('scripts/maintenance/resume-backlog.sql', 'utf8');
+    const clean = readFileSync('scripts/maintenance/resume-expired.sql', 'utf8')
+      .replace(/^--.*$/gm, '')
+      .split(';')
+      .filter(s => s.trim());
+    const status = async (reports: number, budgets: number) => {
+      const rows = await runner.query(read);
+      const expected = { expired_reports: reports, inactive_budgets: budgets };
+      assert.equal(rows.length, 2);
+      for (const row of rows) {
+        assert.deepEqual(Object.keys(row).sort(), [
+          'category',
+          'oldest_overdue_seconds',
+          'pending_rows',
+        ]);
+        assert.equal(Number(row.pending_rows), expected[row.category]);
+        assert.equal(
+          Number(row.oldest_overdue_seconds) > 0,
+          expected[row.category] > 0
+        );
+      }
+    };
+    try {
+      const active = body();
+      await submit(active);
+      await status(0, 0);
+      const ids = Array.from({ length: 201 }, () => randomUUID());
+      await runner.query(
+        'INSERT INTO resume_analysis_report(owner_hash,report_id,state,created_ms,expires_ms,model_alias,prompt_version,rubric_version,schema_version,consent_version,key_version) VALUES ' +
+          ids
+            .map(() => "(?,?,'deleted',0,1,'fixture','test','test',1,'test',1)")
+            .join(','),
+        ids.flatMap(id => [owner, id])
+      );
+      const owners = Array.from({ length: 101 }, (_, i) =>
+        vault.owner('expired-fixture-' + i)
+      );
+      await runner.query(
+        'INSERT INTO resume_analysis_budget(owner_hash,day_no,updated_ms) VALUES ' +
+          owners.map(() => '(?,1,1)').join(','),
+        owners
+      );
+      await status(201, 101);
+      for (const remaining of [1, 0, 0]) {
+        for (const stmt of clean) await runner.query(stmt);
+        await status(remaining, remaining);
+      }
+      assert.equal((await request('GET', active.requestId)).status, 200);
+      assert.equal((await budget()).successes, 1);
+    } finally {
+      await runner.release();
+    }
+  });
+
   it('rolls back and reapplies only the new schema', async () => {
     await migrate('down');
     assert.equal(
