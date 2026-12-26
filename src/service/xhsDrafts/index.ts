@@ -277,6 +277,13 @@ export class XhsDraftService {
         throw new DraftError('日稿需要原题、标签和每张实际图片的有序摘要');
       const fingerprint = sha(JSON.stringify({ copy, hashes }));
       if (current?.plan?.fingerprint === fingerprint) return this.detailOf(old);
+      // Previously persisted legacy editions may verify/replay unchanged, but a
+      // new interview edition must not reintroduce the rejected public format.
+      if (
+        scope.channel === 'interview' &&
+        copy.edition &&
+        !copy.edition.source.interview?.presentation
+      ) throw new DraftError('新面经需按现行编辑观点和原序题单规范生成');
       if (
         current?.edition ||
         (copy.edition &&

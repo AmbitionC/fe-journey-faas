@@ -1,5 +1,6 @@
 import * as assert from 'assert';
-import { sha } from '../src/service/xhsDrafts/model';
+import { copyOf, scopeOf, sha } from '../src/service/xhsDrafts/model';
+import { editionOf } from '../src/service/xhsDrafts/edition';
 import { fixture, image, scope } from './xhsDrafts.fixture';
 import { XhsDraftHTTPService } from '../src/function/xhsDrafts';
 import {
@@ -30,18 +31,19 @@ const discussion = {
   count: 15,
   hash: sha('discussion'),
 };
+const defaultIntro = '看完示例后端一面，我觉得项目取舍比背术语更值得准备。';
 const plan = {
   ...scope,
   revision: 0,
   action: 'daily',
   title: '示例后端一面',
-  body: '整理自候选人自述。\n\n1、自我介绍。\n2、介绍项目。',
+  body: defaultIntro + '\n\n1、自我介绍。\n2、介绍项目。',
   tags: ['面经'],
   sources: [],
   expected: 1,
   hashes: [digest],
   edition: {
-    source: { ...editionSource, interview },
+    source: { ...editionSource, interview: { ...interview, presentation: { style: 'editorial-v1', introHash: sha(defaultIntro) } } },
     tool: 'image_gen',
     prompts: [sha('prompt')],
   },
@@ -62,6 +64,79 @@ const trend = {
 
 describe('定时成品 / 整篇与独立观察', function () {
   this.timeout(15000);
+  it('新版编辑观点与讨论不破坏完整题序，旧稿仍兼容', async () => {
+    const intro = '看完示例后端一面，我有点意外。项目追问比单背概念更考验取舍。\n\n这场一面的问题：';
+    const discussion = '你们面后端，也会被追问项目取舍吗？';
+    const lines = '1、自我介绍。\n2、介绍项目。';
+    const create = (opening = intro, closing = discussion, questionLines = lines) => ({
+      ...plan,
+      title: '面后端也问项目取舍？',
+      body: opening + '\n\n' + questionLines + (closing ? '\n\n' + closing : ''),
+      edition: { ...plan.edition, source: { ...editionSource, interview: {
+        ...interview, presentation: { style: 'editorial-v1', introHash: sha(opening), ...(closing && { discussionHash: sha(closing) }) },
+      } } },
+    });
+    for (const invalid of [
+      create('整理自候选人自述。示例后端一面，我看了。'),
+      create('示例后端一面，我昨天面了这个岗位。'),
+      create('我刚面完示例后端一面，被问懵了。'),
+      create('看完示例后端一面，我很意外。面试官追问我怎样做项目。'),
+      create('这场示例后端一面 Agent 问得还挺细的。我把题目按顺序放在下面了。'),
+      create('示例后端一面，我觉得所有后端岗都考AI。'),
+      create('示例后端一面，我觉得保过。'),
+      create('看完一面，我有点意外。'),
+      create('我觉得项目取舍值得准备。\n\n这是示例后端一面。'),
+      create(intro + '\n\n3、额外题'),
+      create(intro, '3、额外题？'),
+      create(intro, '一、额外题？'),
+      create(intro + '\n\n１、额外题'),
+      create(intro, '你被问到项目吗？你怎么准备的？'),
+      create(intro, discussion, '2、介绍项目。\n1、自我介绍。'),
+      create(intro, discussion, lines + '\n3、额外题'),
+      create(intro, discussion, '1、自我介绍。\n2、介绍项目。答案：略'),
+    ]) {
+      const { api } = fixture();
+      await assert.rejects(api('command', invalid), { status: 400 });
+    }
+    const { api } = fixture();
+    const accepted = await api('command', create());
+    assert.equal(accepted.body, create().body);
+    assert.equal(accepted.edition, true);
+    assert.ok(!JSON.stringify(accepted).includes(sha(intro)));
+    assert.ok(!JSON.stringify(accepted).includes(editionSource.url));
+    assert.equal((await api('command', create())).revision, accepted.revision);
+    const { api: withoutDiscussion } = fixture();
+    assert.equal((await withoutDiscussion('command', create(intro, ''))).body, intro + '\n\n' + lines);
+    const legacyPlan = { ...plan, title: '示例后端一面',
+      body: '整理自候选人自述。\n\n1、自我介绍。\n2、介绍项目。',
+      edition: { ...plan.edition, source: { ...editionSource, interview } },
+    };
+    const { api: fresh } = fixture();
+    await assert.rejects(fresh('command', legacyPlan), { status: 400 });
+    const { api: legacy, memory } = fixture();
+    const scopeKey = scopeOf(legacyPlan);
+    const legacyCopy = copyOf(legacyPlan, []);
+    legacyCopy.edition = editionOf(legacyPlan.edition, legacyCopy, scopeKey);
+    await memory.append({
+      ...scopeKey, revision: 1, actor: 'fixture-old', at: '2026-12-25T01:00:00Z', action: 'daily',
+      snapshot: { ...legacyCopy, folder: 'legacy-fixture', manual: false, images: [],
+        plan: { hashes: legacyPlan.hashes, fingerprint: sha(JSON.stringify({ copy: legacyCopy, hashes: legacyPlan.hashes })) } },
+    });
+    const replay = await legacy('command', legacyPlan);
+    assert.equal(replay.body, legacyPlan.body);
+    assert.equal(replay.revision, 1);
+    const uploaded = await legacy('upload', upload);
+    const bytes = (await legacy('image', { ...scope, id: uploaded.images[0].id, revision: 2 })).bytes;
+    assert.ok((await legacy('command', { ...scope, revision: 2, action: 'verify', previewDigests: [sha(bytes)] })).ready);
+    const { api: privateFields } = fixture();
+    const personalQuestion = create(intro, '', '1、自我介绍。\n2、个人联系：13812345678');
+    personalQuestion.edition.source.interview.anchors = [
+      interview.anchors[0], [interview.anchors[1][0], sha('个人联系：13812345678')]
+    ];
+    await assert.rejects(privateFields('command', personalQuestion), { status: 400 });
+    await assert.rejects(privateFields('command', { ...create(), tags: ['private@example.com'] }), { status: 400 });
+  });
+
   it('读回失败只允许用本稿同一文件修复，需重新验证，不能抢占人工核对', async () => {
     const { api, objects, uploads } = fixture();
     await api('command', plan);
@@ -228,7 +303,7 @@ describe('定时成品 / 整篇与独立观察', function () {
       { body: plan.body.slice(0, -7) },
       { slot: 2 },
       { channel: 'traffic' },
-      { title: '另一场一面' },
+      { title: '全网最高频面经' },
       { edition: { ...plan.edition, prompts: [] } },
       { edition: { ...plan.edition, tool: 'canvas' } },
       ...[
@@ -236,7 +311,7 @@ describe('定时成品 / 整篇与独立观察', function () {
         { url: 'https://www.nowcoder.com.bad.test/discuss/1' },
         {
           interview: {
-            ...interview,
+            ...plan.edition.source.interview,
             anchors: interview.anchors.slice().reverse(),
           },
         },

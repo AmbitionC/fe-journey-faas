@@ -15,6 +15,7 @@ export interface Edition {
       role: string;
       round: string;
       anchors: string[][];
+      presentation?: { style: 'editorial-v1'; introHash: string; discussionHash?: string };
     };
     discussion?: { count: number; observedAt: string; hash: string };
   };
@@ -27,6 +28,26 @@ const instant = (s: unknown) =>
     : NaN;
 const invalid = () =>
   new DraftError('定时稿需要核验完整来源、原序正文和原生图片记录');
+
+// The host must also make the semantic/editorial judgment. These narrow guards only
+// reject obvious incompatible formatting, unsupported claims and fabricated personas.
+const extraNumber = /^\s*(?:\d{1,3}|[０-９]{1,3}|[一二三四五六七八九十百零]+)[.．、)）]\s*\S/m;
+const unsupportedEditorial = /整理自(?:一份)?候选人自述|我(?:昨天|今天|上周|刚刚|刚|亲自|亲身|当时)?(?:面(?:试)?(?:了|完(?:了)?)|去面试了|参加了.{0,12}面试|拿到了?.{0,12}offer)|面试官(?:问我|追问我|对我说|让我)|我(?:参加|经历)(?:了)?[^。！？\n]{0,15}面试|包过|保过|必过|必挂|全网最高频|所有(?:后端|开发)[^。！？\n]{0,12}都[^。！？\n]{0,8}(?:AI|Agent|大模型)/i;
+const answerMarker = /(?:标准答案|参考答案|答案|解答思路|答题思路)\s*[:：]/;
+const knownListOnly = /我把题目按顺序放在下面了[。！？]?$/;
+const privateLocator = /https?:\/\/|\/Users\/|\b[a-f0-9]{32,}\b|(?:^|\D)1[3-9]\d{9}(?:$|\D)|[\w.+-]+@[\w-]+\./i;
+function editorialIntro(intro: string, title: string, context: string[]) {
+  return intro.length >= 20 && intro.length <= 400 && intro.includes('我') &&
+    intro.split('\n\n').every(p => p && p.trim() === p && !/[\r\n]/.test(p)) &&
+    !extraNumber.test(intro) && !knownListOnly.test(intro) && !unsupportedEditorial.test(title + '\n' + intro) &&
+    !privateLocator.test(title + '\n' + intro) &&
+    context.every(v => (title + '\n' + intro.split('\n\n')[0]).includes(v));
+}
+function editorialDiscussion(text: string) {
+  return !!text && text.trim() === text && text.length <= 100 && !/[\r\n]/.test(text) &&
+    /[?？]$/.test(text) && (text.match(/[?？]/g) || []).length === 1 && !extraNumber.test(text) &&
+    !unsupportedEditorial.test(text) && !privateLocator.test(text);
+}
 
 export function editionOf(raw: any, copy: Copy, scope: Scope): Edition {
   const p = raw?.source;
@@ -83,17 +104,42 @@ export function editionOf(raw: any, copy: Copy, scope: Scope): Edition {
     const company = field(item?.company, 20, '公司');
     const role = field(item?.role, 20, '岗位');
     const round = field(item?.round, 20, '轮次');
-    const [intro, gap, ...lines] = copy.body.split('\n');
     const anchors = item.anchors;
+    if (p.discussion || !Array.isArray(anchors) || !anchors.length || anchors.length > 50)
+      throw invalid();
+    const bodyLines = copy.body.split('\n');
+    let lines: string[], presentation: NonNullable<NonNullable<Edition['source']['interview']>['presentation']> | undefined;
+    if (item.presentation == null) {
+      // Historical frozen manifests/records must remain readable and re-verifiable.
+      const [intro, gap, ...oldLines] = bodyLines;
+      if (
+        ![company, role, round].every(v => copy.title.includes(v)) ||
+        !intro.includes('候选人自述') || intro.length > 100 || gap !== ''
+      ) throw invalid();
+      lines = oldLines;
+    } else {
+      const meta = item.presentation;
+      if (privateLocator.test([copy.title, copy.body, ...copy.tags].join('\n'))) throw invalid();
+      if (meta.style !== 'editorial-v1' || !hash(meta.introHash) ||
+          (meta.discussionHash != null && !hash(meta.discussionHash))) throw invalid();
+      const first = bodyLines.findIndex(line => /^1、/.test(line));
+      if (first < 2 || bodyLines[first - 1] !== '') throw invalid();
+      const intro = bodyLines.slice(0, first - 1).join('\n');
+      if (!editorialIntro(intro, copy.title, [company, role, round]) ||
+          sha(intro) !== meta.introHash) throw invalid();
+      lines = bodyLines.slice(first, first + anchors.length);
+      const tail = bodyLines.slice(first + anchors.length);
+      if (meta.discussionHash != null) {
+        if (tail.length !== 2 || tail[0] !== '' ||
+            !editorialDiscussion(tail[1]) || sha(tail[1]) !== meta.discussionHash) throw invalid();
+      } else if (tail.length) throw invalid();
+      presentation = {
+        style: 'editorial-v1',
+        introHash: meta.introHash,
+        ...(meta.discussionHash != null && { discussionHash: meta.discussionHash }),
+      };
+    }
     if (
-      p.discussion ||
-      ![company, role, round].every(v => copy.title.includes(v)) ||
-      !intro.includes('候选人自述') ||
-      intro.length > 100 ||
-      gap !== '' ||
-      !Array.isArray(anchors) ||
-      !anchors.length ||
-      anchors.length > 50 ||
       lines.length !== anchors.length ||
       !lines.every((line, i) => {
         const prefix = String(i + 1) + '、';
@@ -103,15 +149,15 @@ export function editionOf(raw: any, copy: Copy, scope: Scope): Edition {
           line.startsWith(prefix) &&
           question.trim() &&
           question === question.trim() &&
+          (!presentation || !answerMarker.test(question)) &&
           Array.isArray(pair) &&
           pair.length === 2 &&
           hash(pair[0]) &&
           sha(question) === pair[1]
         );
       })
-    )
-      throw invalid();
-    source.interview = { company, role, round, anchors };
+    ) throw invalid();
+    source.interview = { company, role, round, anchors, ...(presentation && { presentation }) };
   }
   return { source, tool: 'image_gen', prompts: raw.prompts };
 }

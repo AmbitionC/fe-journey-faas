@@ -17,6 +17,23 @@ const strip = s =>
 const hasLocator = s =>
   /https?:\/\/|\/Users\/|[a-f0-9]{32}|(?:^|\D)1[3-9]\d{9}(?:$|\D)|[\w.+-]+@[\w-]+\./i.test(s);
 const validPrompt = s => typeof s === 'string' && s.trim() && s.length <= 4000 && !hasLocator(s);
+const extraNumber = /^\s*(?:\d{1,3}|[０-９]{1,3}|[一二三四五六七八九十百零]+)[.．、)）]\s*\S/m;
+const unsupportedEditorial = /整理自(?:一份)?候选人自述|我(?:昨天|今天|上周|刚刚|刚|亲自|亲身|当时)?(?:面(?:试)?(?:了|完(?:了)?)|去面试了|参加了.{0,12}面试|拿到了?.{0,12}offer)|面试官(?:问我|追问我|对我说|让我)|我(?:参加|经历)(?:了)?[^。！？\n]{0,15}面试|包过|保过|必过|必挂|全网最高频|所有(?:后端|开发)[^。！？\n]{0,12}都[^。！？\n]{0,8}(?:AI|Agent|大模型)/i;
+const answerMarker = /(?:标准答案|参考答案|答案|解答思路|答题思路)\s*[:：]/;
+const knownListOnly = /我把题目按顺序放在下面了[。！？]?$/;
+function editorialIntro(intro, title, context) {
+  return typeof intro === 'string' && intro.length >= 20 && intro.length <= 400 && intro.includes('我') &&
+    intro.split('\n\n').every(p => p && p.trim() === p && !/[\r\n]/.test(p)) &&
+    !extraNumber.test(intro) && !knownListOnly.test(intro) && !unsupportedEditorial.test(title + '\n' + intro) &&
+    !hasLocator(title + '\n' + intro) &&
+    context.every(v => (title + '\n' + intro.split('\n\n')[0]).includes(v));
+}
+function editorialDiscussion(text) {
+  return typeof text === 'string' && text && text.trim() === text && text.length <= 100 &&
+    !/[\r\n]/.test(text) && /[?？]$/.test(text) && (text.match(/[?？]/g) || []).length === 1 && !extraNumber.test(text) &&
+    !unsupportedEditorial.test(text) && !hasLocator(text);
+}
+
 
 function orderedQuestions(html) {
   check(typeof html === 'string', 'structure');
@@ -177,7 +194,7 @@ function brief({ row, doc, items, source }) {
     title: summary(doc.title),
     published: source.published,
     ...(items
-      ? { company: row.company, role: row.role, round: row.round, items: items.map(summary) }
+      ? { copyPolicy: 'editorial-v1', company: row.company, role: row.role, round: row.round, items: items.map(summary) }
       : {
           post: summary(doc.text),
           discussionCount: source.discussion.count,
@@ -217,19 +234,17 @@ async function prepare(input, selected) {
   let body = input.body;
   if (items) {
     const { company, role, round } = row;
-    const { questions, intro } = input;
+    const { questions, intro, discussion } = input;
     check(
-      [company, role, round].every(t => title.includes(t)) &&
-        typeof intro === 'string' &&
-        intro.includes('候选人自述') &&
-        intro.length <= 100 &&
-        !/[\r\n]/.test(intro),
+      input.copyPolicy === 'editorial-v1' &&
+        editorialIntro(intro, title, [company, role, round]) &&
+        (discussion == null || editorialDiscussion(discussion)),
       'context'
     );
     check(
       Array.isArray(questions) &&
         questions.length === items.length &&
-        questions.every(q => typeof q === 'string' && q.trim() === q && q && !/[\r\n]/.test(q)),
+        questions.every(q => typeof q === 'string' && q.trim() === q && q && !/[\r\n]/.test(q) && !answerMarker.test(q)),
       'coverage'
     );
     source.interview = {
@@ -237,8 +252,14 @@ async function prepare(input, selected) {
       role,
       round,
       anchors: items.map((s, i) => [sha(s), sha(questions[i])]),
+      presentation: {
+        style: 'editorial-v1',
+        introHash: sha(intro),
+        ...(discussion != null && { discussionHash: sha(discussion) }),
+      },
     };
-    body = intro + '\n\n' + questions.map((q, i) => i + 1 + '、' + q).join('\n');
+    body = intro + '\n\n' + questions.map((q, i) => i + 1 + '、' + q).join('\n') +
+      (discussion != null ? '\n\n' + discussion : '');
   }
   check(
     typeof body === 'string' &&
