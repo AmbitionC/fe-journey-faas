@@ -58,9 +58,14 @@ function orderedQuestions(html) {
 }
 
 async function archive(file, root, hash) {
-  const data = await regular(file, root, 12 * 1024 * 1024);
-  check(sha(data) === hash, 'source_changed');
-  return JSON.parse(data);
+  try {
+    const data = await regular(file, root, 12 * 1024 * 1024);
+    check(sha(data) === hash, 'source_changed');
+    return JSON.parse(data);
+  } catch {
+    // Deleted or unreadable archives must never silently select a different post.
+    check(false, 'source_changed');
+  }
 }
 
 async function snapshot(row, home) {

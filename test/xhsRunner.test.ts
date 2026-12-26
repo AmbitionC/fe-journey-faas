@@ -186,6 +186,43 @@ describe('本地成品任务 / 失败关闭与断点', function () {
     await assert.rejects(run(), expectReason('source_exhausted'));
     assert.strictEqual(await readState(join(slot, 'manifest.json')), null);
   });
+  it('失去已核验档案时只记来源失败，不产生计划或重复版本', async () => {
+    await fs.unlink(source);
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(run(), expectReason('source_changed'));
+    }
+    const row = await api('detail', { day, channel, slot: 1 });
+    assert.strictEqual(row.failureCode, 'source');
+    assert.strictEqual(row.revision, 1);
+    assert.ok(!row.ready && !row.hasCopy);
+    assert.strictEqual(await readState(join(slot, 'manifest.json')), null);
+  });
+  it('原生回执先在本地匹配，不依赖过期授权，也不跳过提交时鉴权', async () => {
+    await run('plan', post);
+    const { attempt } = await run('render');
+    let calls = 0;
+    const offline = {
+      api: async () => {
+        calls++;
+        throw Object.assign(Error('expired'), { status: 401 });
+      },
+    };
+    await assert.rejects(
+      run('capture', { attempt: 'other' }, offline),
+      expectReason('ticket')
+    );
+    await assert.rejects(
+      run('capture', { attempt, file: source }, offline),
+      expectReason('native_path')
+    );
+    assert.strictEqual(calls, 0);
+    await assert.rejects(
+      run('accept', {}, offline),
+      (e: any) => e.status === 401
+    );
+    assert.strictEqual(calls, 1);
+    assert.strictEqual((await run()).stage, 'reconcile');
+  });
   it('预先落盘一次性调用记录，并发仅放行一次；结果未知要核对，不自动重试', async () => {
     assert.strictEqual((await run('plan', post)).stage, 'render');
     const attempts = await Promise.allSettled([run('render'), run('render')]);

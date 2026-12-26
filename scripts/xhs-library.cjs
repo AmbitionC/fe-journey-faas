@@ -171,7 +171,10 @@ async function step({
     const log = (event, fields = {}) => logEvent(dir, event, fields);
     const result = (stage, extra = {}) => ({ ...scope, stage, ...extra });
     try {
-      current = await api('detail', scope);
+      // Cache an already requested native result even if the writer lease expired
+      // while the tool was running. This step cannot touch the API. All planning,
+      // acceptance and commits re-read the current, protected server state.
+      if (action !== 'capture') current = await api('detail', scope);
       if (
         current?.protected ||
         current?.origin === 'manual' ||
@@ -350,6 +353,7 @@ async function main([target, action = 'run', channel, ...extra]) {
         slot: 1,
         onMac,
         codec,
+        dayPinned: env.XHS_DRAFT_DAY === shanghaiDay(),
         personalMacConfirmed: env.XHS_DRAFT_PERSONAL_MAC === '1',
         enabled: onMac && (local || live),
         configuredHome: !!env.XHS_DRAFT_HOME,
@@ -369,7 +373,9 @@ async function main([target, action = 'run', channel, ...extra]) {
     'private_directory'
   );
   check((await fs.realpath(directory).catch(() => null)) === directory, 'private_directory');
-  const day = env.XHS_DRAFT_DAY || shanghaiDay();
+  // Separate host calls may straddle midnight. Only local fixtures may omit the
+  // day. A live continuation cannot accidentally reserve tomorrow's slot.
+  const day = env.XHS_DRAFT_DAY || (local && shanghaiDay());
   check(
     !extra.length &&
       actions.includes(action) &&
@@ -391,20 +397,35 @@ async function main([target, action = 'run', channel, ...extra]) {
   await runLog('start');
   let api;
   try {
-    api = await writer({ base: local ? base : hostURL, directory, day, admin });
+    if (action !== 'capture')
+      api = await writer({
+        base: local ? base : hostURL,
+        directory,
+        day,
+        admin,
+      });
   } catch (e) {
-    await runLog('blocked', { reason: e.reason || 'writer_unavailable', http: e.status });
+    await runLog('blocked', {
+      reason: e.reason || 'writer_unavailable',
+      http: e.status,
+    });
     throw e;
   }
   let input = {};
   if (['plan', 'capture', 'unavailable', 'retry', 'accept', 'revise', 'stop'].includes(action)) {
-    let data = '';
-    process.stdin.setEncoding('utf8');
-    for await (const chunk of process.stdin) {
-      data += chunk;
-      check(data.length <= 131072, 'input');
+    try {
+      let data = '';
+      process.stdin.setEncoding('utf8');
+      for await (const chunk of process.stdin) {
+        data += chunk;
+        check(data.length <= 131072, 'input');
+      }
+      input = JSON.parse(data);
+      check(input && typeof input === 'object' && !Array.isArray(input), 'input');
+    } catch {
+      await runLog('blocked', { reason: 'input' });
+      check(false, 'input');
     }
-    input = JSON.parse(data);
   }
   for (const name of channel ? [channel] : channels) {
     let out;
