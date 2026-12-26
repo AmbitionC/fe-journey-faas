@@ -114,6 +114,11 @@ describe('本地成品任务 / 失败关闭与断点', function () {
     await assert.rejects(run('plan', { ...post, copyPolicy: undefined }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, copyPolicy: 'editorial-v1' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '看完这场示例后端一面，我有点感慨。' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, title: '看完这场示例后端一面，我有点感慨' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '示例后端一面。看完这场示例后端一面，我有点感慨。' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '示例后端一面，原序问题如下。\n\n看完这场示例后端一面，我有点感慨。' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '刚面完示例后端一面，被问懵了，项目取舍问得特别细。' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '昨天去面试了示例后端一面，项目取舍问得特别细。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '整理自候选人自述。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '示例后端一面，我昨天面了该岗。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '我刚面完示例后端一面，被问懵了。' }), expectReason('context'));

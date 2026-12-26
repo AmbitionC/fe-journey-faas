@@ -21,9 +21,10 @@ const extraNumber = /^\s*(?:\d{1,3}|[０-９]{1,3}|[一二三四五六七八九�
 const unsupportedEditorial = /整理自(?:一份)?候选人自述|我(?:昨天|今天|上周|刚刚|刚|亲自|亲身|当时)?(?:面(?:试)?(?:了|完(?:了)?)|去面试了|参加了.{0,12}面试|拿到了?.{0,12}offer)|面试官(?:问我|追问我|对我说|让我)|我(?:参加|经历)(?:了)?[^。！？\n]{0,15}面试|包过|保过|必过|必挂|全网最高频|所有(?:后端|开发)[^。！？\n]{0,12}都[^。！？\n]{0,8}(?:AI|Agent|大模型)/i;
 const answerMarker = /(?:标准答案|参考答案|答案|解答思路|答题思路)\s*[:：]/;
 const knownListOnly = /我把题目按顺序放在下面了[。！？]?$/;
-const observerOpening = /^(?:看完|读完)(?:这场|这篇|这份)?[^。！？\n]{0,70}(?:面经|一面|二面|三面|终面|面试)[，,。\s]*(?:我(?:有点|觉得|感到|发现|想))/;
+const observerOpening = /(?:^|[。！？!?\n])\s*(?:看完|读完)(?:这场|这篇|这份)?[^。！？\n]{0,70}(?:面经|一面|二面|三面|终面|面试)[，,。\s]*(?:我(?:有点|觉得|感到|发现|想))/;
+const omittedPersona = /(?:^|[。！？!?\n])\s*(?:刚刚?|昨天|今天|前天|上周|亲自|亲身)(?:去)?(?:面(?:试)?(?:了|完(?:了)?)|参加了[^。！？\n]{0,12}面试)/;
 function editorialIntro(intro, title, context) {
-  return typeof intro === 'string' && intro.length >= 20 && intro.length <= 400 && !observerOpening.test(intro) &&
+  return typeof intro === 'string' && intro.length >= 20 && intro.length <= 400 && !observerOpening.test(title + '\n' + intro) && !omittedPersona.test(title + '\n' + intro) &&
     intro.split('\n\n').every(p => p && p.trim() === p && !/[\r\n]/.test(p)) &&
     !extraNumber.test(intro) && !knownListOnly.test(intro) && !unsupportedEditorial.test(title + '\n' + intro) &&
     !hasLocator(title + '\n' + intro) &&
