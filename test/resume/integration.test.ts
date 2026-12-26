@@ -191,6 +191,30 @@ integration('resume HTTP / MySQL / Redis synthetic integration', function () {
     if (db?.isInitialized) await db.destroy();
   });
 
+  it('reads only the entitlement id to check existence, without order metadata', async () => {
+    await db.query(
+      "INSERT INTO member_entitlement(userId,expireAt,source) VALUES(?,DATE_ADD(NOW(),INTERVAL 1 DAY),'trial')",
+      [ownerA]
+    );
+    const original = db.logger.logQuery;
+    const selections: string[] = [];
+    // Capture only projected column names from the synthetic connection.
+    db.logger.logQuery = sql => {
+      const match = sql.match(/^SELECT (.+?) FROM `member_entitlement`/i);
+      if (match) {
+        for (const column of match[1].matchAll(/\.`(\w+)`/g)) {
+          selections.push(column[1]);
+        }
+      }
+    };
+    try {
+      assert.equal(await rt.member(ownerA), true);
+      assert.deepEqual(selections, ['id']);
+    } finally {
+      db.logger.logQuery = original;
+    }
+  });
+
   it('uses the FC entry, keeps existing stream CORS and whoami, and contains private failures', async () => {
     const root = base.slice(0, -ROUTE.length);
     assert.equal((await fetch(root + '/api/ai/whoami')).status, 200);

@@ -15,6 +15,8 @@ env:
   # Parsing s.yaml requires all names. Only the Web deploy step receives resume credentials.
   RESUME_MODE: ''
   RESUME_REPORT_KEY: ''
+  RESUME_DB_USER: ''
+  RESUME_DB_PASS: ''
   RESUME_DEEPSEEK_API_KEY: ''
   RESUME_FREE_DAILY: ''
   RESUME_MEMBER_DAILY: ''
@@ -195,6 +197,8 @@ jobs:
         env:
           RESUME_MODE: ${{ vars.RESUME_MODE }}
           RESUME_REPORT_KEY: ${{ secrets.RESUME_REPORT_KEY }}
+          RESUME_DB_USER: ${{ secrets.RESUME_DB_USER }}
+          RESUME_DB_PASS: ${{ secrets.RESUME_DB_PASS }}
           RESUME_DEEPSEEK_API_KEY: ${{ secrets.RESUME_DEEPSEEK_API_KEY }}
           RESUME_FREE_DAILY: ${{ vars.RESUME_FREE_DAILY }}
           RESUME_MEMBER_DAILY: ${{ vars.RESUME_MEMBER_DAILY }}

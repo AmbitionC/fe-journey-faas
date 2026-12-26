@@ -34,22 +34,9 @@ async function connect(
   env: NodeJS.ProcessEnv
 ): Promise<Runtime> {
   check(env.RESUME_MODE === 'read' || env.RESUME_MODE === 'write', 'PAUSED');
-  check(sessions && env.DB_HOST && env.DB_USER && env.DB_PASS, 'UNAVAILABLE');
+  check(sessions, 'UNAVAILABLE');
   const vault = new ReportVault(env.RESUME_REPORT_KEY);
-  const db = new DataSource({
-    type: 'mysql',
-    host: env.DB_HOST,
-    username: env.DB_USER,
-    password: env.DB_PASS,
-    database: 'fe-journey',
-    charset: 'utf8mb4',
-    logging: false,
-    synchronize: false,
-    migrationsRun: false,
-    entities: [MemberEntitlementEntity],
-    connectTimeout: 3000,
-    extra: { connectionLimit: 3, queueLimit: 10, enableKeepAlive: true },
-  });
+  const db = createResumePool(env);
   await db.initialize();
   const apiKey = configuredKey(env);
   return {
@@ -65,6 +52,29 @@ async function connect(
         5000
       ),
     }),
-    analyze: env.RESUME_MODE === 'write' && apiKey ? deepSeek(apiKey) : null,
+    analyze: apiKey ? deepSeek(apiKey) : null,
   };
+}
+
+// Only the database host is shared. A missing scoped login must not silently
+// give this pool the main application's database permissions.
+export function createResumePool(env: NodeJS.ProcessEnv) {
+  check(
+    env.DB_HOST && env.RESUME_DB_USER?.trim() && env.RESUME_DB_PASS?.trim(),
+    'UNAVAILABLE'
+  );
+  return new DataSource({
+    type: 'mysql',
+    host: env.DB_HOST,
+    username: env.RESUME_DB_USER,
+    password: env.RESUME_DB_PASS,
+    database: 'fe-journey',
+    charset: 'utf8mb4',
+    logging: false,
+    synchronize: false,
+    migrationsRun: false,
+    entities: [MemberEntitlementEntity],
+    connectTimeout: 3000,
+    extra: { connectionLimit: 3, queueLimit: 10, enableKeepAlive: true },
+  });
 }

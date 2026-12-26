@@ -1,5 +1,5 @@
 import { IncomingHttpHeaders } from 'http';
-import { DataSource } from 'typeorm';
+import { DataSource, FindOneOptions } from 'typeorm';
 import { AuthMiddleware } from '../../middleware/auth';
 import {
   hasValidMemberColumn,
@@ -77,7 +77,13 @@ export async function rateLimit(redis: SessionStore, owner: string) {
  */
 export function membershipReader(db: DataSource, config: MembershipConfig) {
   const service = new EntitlementService();
-  service.entModel = db.getRepository(MemberEntitlementEntity);
+  // isMember only needs an existence check. Keep its filters, expiry and
+  // fallback logic while avoiding unrelated metadata on this private reader.
+  const entitlements = db.getRepository(MemberEntitlementEntity);
+  service.entModel = entitlements.extend({
+    findOne: (options: FindOneOptions<MemberEntitlementEntity>) =>
+      entitlements.findOne({ ...options, select: { id: true } }),
+  });
   service.membershipConfig = config;
   return async (uid: string) => {
     try {

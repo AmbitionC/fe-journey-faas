@@ -42,6 +42,8 @@ resources:
         # 简历功能默认关闭。仅在主函数部署步骤注入，read 保留查询和删除。
         RESUME_MODE: ${env('RESUME_MODE')}
         RESUME_REPORT_KEY: ${env('RESUME_REPORT_KEY')}
+        RESUME_DB_USER: ${env('RESUME_DB_USER')}
+        RESUME_DB_PASS: ${env('RESUME_DB_PASS')}
         RESUME_DEEPSEEK_API_KEY: ${env('RESUME_DEEPSEEK_API_KEY')}
         RESUME_FREE_DAILY: ${env('RESUME_FREE_DAILY')}
         RESUME_MEMBER_DAILY: ${env('RESUME_MEMBER_DAILY')}

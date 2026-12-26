@@ -1,4 +1,4 @@
-import fetch from 'node-fetch';
+import fetch, { RequestInit, Response } from 'node-fetch';
 import { DEEPSEEK_FLASH } from '../../config/llmModel';
 import { check, ResumeError } from './input';
 import { Selection, systemPrompt, Unit, decodeSelection } from './prompt';
@@ -31,7 +31,7 @@ function count(n: unknown) {
 /** Dedicated transport. No proxy logger, retries, debug body, SDK telemetry or tool definitions. */
 export function deepSeek(
   apiKey: string,
-  send = fetch,
+  send: (url: string, options: RequestInit) => Promise<Response> = fetch,
   timeoutMs = TIMEOUT_MS
 ): Analyze {
   return async (input, units, signal) => {
@@ -122,14 +122,8 @@ export function deepSeek(
 }
 
 export function configuredKey(env: NodeJS.ProcessEnv): string | null {
-  // Never forward a third-party gateway credential to the official endpoint.
-  if (env.RESUME_DEEPSEEK_API_KEY) return env.RESUME_DEEPSEEK_API_KEY;
-  if (
-    (env.LLM_PROVIDER || 'deepseek') !== 'deepseek' ||
-    env.LLM_BASE_URL ||
-    env.DEEPSEEK_BASE_URL ||
-    env.OPENAI_BASE_URL
-  )
-    return null;
-  return env.LLM_API_KEY || null;
+  // Never borrow the global provider's credentials, even for the same alias.
+  if (env.RESUME_MODE !== 'write') return null;
+  const key = env.RESUME_DEEPSEEK_API_KEY;
+  return key && /^[!-~]+$/.test(key) ? key : null;
 }
