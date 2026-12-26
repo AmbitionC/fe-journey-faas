@@ -83,9 +83,9 @@ describe('本地成品任务 / 失败关闭与断点', function () {
       sourceHash,
       channel,
       checked: true,
-      copyPolicy: 'editorial-v1',
+      copyPolicy: 'direct-v2',
       title: '示例后端一面',
-      intro: '看完示例后端一面，我觉得项目取舍比背术语更值得准备。',
+      intro: '示例后端一面。项目取舍问得挺细，准备时别只背术语。',
       discussion: '你们面后端也会被追问项目取舍吗？',
       questions: ['自我介绍。', '介绍项目。'],
       tags: ['面经'],
@@ -110,8 +110,10 @@ describe('本地成品任务 / 失败关闭与断点', function () {
       ...options,
     });
 
-  it('新稿编辑观点开头、独立读者问句和原序题组实际冻结', async () => {
+  it('新稿直接场次开头、独立读者问句和原序题组实际冻结', async () => {
     await assert.rejects(run('plan', { ...post, copyPolicy: undefined }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, copyPolicy: 'editorial-v1' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '看完这场示例后端一面，我有点感慨。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '整理自候选人自述。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '示例后端一面，我昨天面了该岗。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '我刚面完示例后端一面，被问懵了。' }), expectReason('context'));
@@ -125,7 +127,7 @@ describe('本地成品任务 / 失败关闭与断点', function () {
     assert.equal(ready.stage, 'render');
     const manifest = await readState(join(slot, 'manifest.json'));
     assert.equal(manifest.body, post.intro + '\n\n1、自我介绍。\n2、介绍项目。\n\n' + post.discussion);
-    assert.equal(manifest.source.interview.presentation.style, 'editorial-v1');
+    assert.equal(manifest.source.interview.presentation.style, 'direct-v2');
     assert.equal(manifest.source.interview.presentation.introHash, sha(post.intro));
     assert.equal(manifest.source.interview.presentation.discussionHash, sha(post.discussion));
     assert.deepStrictEqual(manifest.source.interview.anchors.map(a => a[1]), post.questions.map(sha));

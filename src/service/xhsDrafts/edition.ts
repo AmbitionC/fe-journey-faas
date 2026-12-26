@@ -15,7 +15,7 @@ export interface Edition {
       role: string;
       round: string;
       anchors: string[][];
-      presentation?: { style: 'editorial-v1'; introHash: string; discussionHash?: string };
+      presentation?: { style: 'editorial-v1' | 'direct-v2'; introHash: string; discussionHash?: string };
     };
     discussion?: { count: number; observedAt: string; hash: string };
   };
@@ -36,8 +36,11 @@ const unsupportedEditorial = /整理自(?:一份)?候选人自述|我(?:昨天|�
 const answerMarker = /(?:标准答案|参考答案|答案|解答思路|答题思路)\s*[:：]/;
 const knownListOnly = /我把题目按顺序放在下面了[。！？]?$/;
 const privateLocator = /https?:\/\/|\/Users\/|\b[a-f0-9]{32,}\b|(?:^|\D)1[3-9]\d{9}(?:$|\D)|[\w.+-]+@[\w-]+\./i;
-function editorialIntro(intro: string, title: string, context: string[]) {
-  return intro.length >= 20 && intro.length <= 400 && intro.includes('我') &&
+// New drafts reject the specific observer-review opening; historic v1 remains exact.
+const observerOpening = /^(?:看完|读完)(?:这场|这篇|这份)?[^。！？\n]{0,70}(?:面经|一面|二面|三面|终面|面试)[，,。\s]*(?:我(?:有点|觉得|感到|发现|想))/;
+function editorialIntro(intro: string, title: string, context: string[], style: 'editorial-v1' | 'direct-v2') {
+  return intro.length >= 20 && intro.length <= 400 &&
+    (style === 'editorial-v1' ? intro.includes('我') : !observerOpening.test(intro)) &&
     intro.split('\n\n').every(p => p && p.trim() === p && !/[\r\n]/.test(p)) &&
     !extraNumber.test(intro) && !knownListOnly.test(intro) && !unsupportedEditorial.test(title + '\n' + intro) &&
     !privateLocator.test(title + '\n' + intro) &&
@@ -120,12 +123,12 @@ export function editionOf(raw: any, copy: Copy, scope: Scope): Edition {
     } else {
       const meta = item.presentation;
       if (privateLocator.test([copy.title, copy.body, ...copy.tags].join('\n'))) throw invalid();
-      if (meta.style !== 'editorial-v1' || !hash(meta.introHash) ||
+      if ((meta.style !== 'editorial-v1' && meta.style !== 'direct-v2') || !hash(meta.introHash) ||
           (meta.discussionHash != null && !hash(meta.discussionHash))) throw invalid();
       const first = bodyLines.findIndex(line => /^1、/.test(line));
       if (first < 2 || bodyLines[first - 1] !== '') throw invalid();
       const intro = bodyLines.slice(0, first - 1).join('\n');
-      if (!editorialIntro(intro, copy.title, [company, role, round]) ||
+      if (!editorialIntro(intro, copy.title, [company, role, round], meta.style) ||
           sha(intro) !== meta.introHash) throw invalid();
       lines = bodyLines.slice(first, first + anchors.length);
       const tail = bodyLines.slice(first + anchors.length);
@@ -134,7 +137,7 @@ export function editionOf(raw: any, copy: Copy, scope: Scope): Edition {
             !editorialDiscussion(tail[1]) || sha(tail[1]) !== meta.discussionHash) throw invalid();
       } else if (tail.length) throw invalid();
       presentation = {
-        style: 'editorial-v1',
+        style: meta.style,
         introHash: meta.introHash,
         ...(meta.discussionHash != null && { discussionHash: meta.discussionHash }),
       };

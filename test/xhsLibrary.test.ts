@@ -31,7 +31,8 @@ const discussion = {
   count: 15,
   hash: sha('discussion'),
 };
-const defaultIntro = '看完示例后端一面，我觉得项目取舍比背术语更值得准备。';
+const oldIntro = '看完示例后端一面，我觉得项目取舍比背术语更值得准备。';
+const defaultIntro = '示例后端一面。项目取舍问得挺细，准备时别只背术语。';
 const plan = {
   ...scope,
   revision: 0,
@@ -43,7 +44,7 @@ const plan = {
   expected: 1,
   hashes: [digest],
   edition: {
-    source: { ...editionSource, interview: { ...interview, presentation: { style: 'editorial-v1', introHash: sha(defaultIntro) } } },
+    source: { ...editionSource, interview: { ...interview, presentation: { style: 'direct-v2', introHash: sha(defaultIntro) } } },
     tool: 'image_gen',
     prompts: [sha('prompt')],
   },
@@ -64,8 +65,8 @@ const trend = {
 
 describe('定时成品 / 整篇与独立观察', function () {
   this.timeout(15000);
-  it('新版编辑观点与讨论不破坏完整题序，旧稿仍兼容', async () => {
-    const intro = '看完示例后端一面，我有点意外。项目追问比单背概念更考验取舍。\n\n这场一面的问题：';
+  it('新版直接场次与讨论不破坏完整题序，旧稿仍兼容', async () => {
+    const intro = '示例后端一面。项目追问比单背概念更考验取舍。\n\n这场一面的问题：';
     const discussion = '你们面后端，也会被追问项目取舍吗？';
     const lines = '1、自我介绍。\n2、介绍项目。';
     const create = (opening = intro, closing = discussion, questionLines = lines) => ({
@@ -73,11 +74,13 @@ describe('定时成品 / 整篇与独立观察', function () {
       title: '面后端也问项目取舍？',
       body: opening + '\n\n' + questionLines + (closing ? '\n\n' + closing : ''),
       edition: { ...plan.edition, source: { ...editionSource, interview: {
-        ...interview, presentation: { style: 'editorial-v1', introHash: sha(opening), ...(closing && { discussionHash: sha(closing) }) },
+        ...interview, presentation: { style: 'direct-v2', introHash: sha(opening), ...(closing && { discussionHash: sha(closing) }) },
       } } },
     });
     for (const invalid of [
       create('整理自候选人自述。示例后端一面，我看了。'),
+      create('看完这场示例后端一面，我有点感慨。'),
+      create('看完示例后端一面，我觉得项目取舍更重要。'),
       create('示例后端一面，我昨天面了这个岗位。'),
       create('我刚面完示例后端一面，被问懵了。'),
       create('看完示例后端一面，我很意外。面试官追问我怎样做项目。'),
@@ -107,6 +110,28 @@ describe('定时成品 / 整篇与独立观察', function () {
     assert.equal((await api('command', create())).revision, accepted.revision);
     const { api: withoutDiscussion } = fixture();
     assert.equal((await withoutDiscussion('command', create(intro, ''))).body, intro + '\n\n' + lines);
+    // v1 retains exact historic style and hashes, but cannot enter an empty slot.
+    const oldPlan = { ...plan,
+      body: oldIntro + '\n\n' + lines,
+      edition: { ...plan.edition, source: { ...editionSource, interview: {
+        ...interview, presentation: { style: 'editorial-v1', introHash: sha(oldIntro) },
+      } } },
+    };
+    const { api: freshV1 } = fixture();
+    await assert.rejects(freshV1('command', oldPlan), { status: 400 });
+    const { api: historicalV1, memory: v1Memory } = fixture();
+    const oldScope = scopeOf(oldPlan);
+    const oldCopy = copyOf(oldPlan, []);
+    oldCopy.edition = editionOf(oldPlan.edition, oldCopy, oldScope);
+    await v1Memory.append({
+      ...oldScope, revision: 1, actor: 'fixture-v1', at: '2026-12-26T01:00:00Z', action: 'daily',
+      snapshot: { ...oldCopy, folder: 'legacy-v1-fixture', manual: false, images: [],
+        plan: { hashes: oldPlan.hashes, fingerprint: sha(JSON.stringify({ copy: oldCopy, hashes: oldPlan.hashes })) } },
+    });
+    assert.equal((await historicalV1('command', oldPlan)).body, oldPlan.body);
+    const v1Upload = await historicalV1('upload', upload);
+    const v1Bytes = (await historicalV1('image', { ...scope, id: v1Upload.images[0].id, revision: 2 })).bytes;
+    assert.ok((await historicalV1('command', { ...scope, revision: 2, action: 'verify', previewDigests: [sha(v1Bytes)] })).ready);
     const legacyPlan = { ...plan, title: '示例后端一面',
       body: '整理自候选人自述。\n\n1、自我介绍。\n2、介绍项目。',
       edition: { ...plan.edition, source: { ...editionSource, interview } },

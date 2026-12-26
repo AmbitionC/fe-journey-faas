@@ -282,8 +282,8 @@ export class XhsDraftService {
       if (
         scope.channel === 'interview' &&
         copy.edition &&
-        !copy.edition.source.interview?.presentation
-      ) throw new DraftError('新面经需按现行编辑观点和原序题单规范生成');
+        copy.edition.source.interview?.presentation?.style !== 'direct-v2'
+      ) throw new DraftError('新面经需按现行直接场次和原序题单规范生成');
       if (
         current?.edition ||
         (copy.edition &&
