@@ -16,6 +16,20 @@ const expectReason = (reason: string) => (error: any) =>
   error.reason === reason;
 describe('本地成品任务 / 失败关闭与断点', function () {
   this.timeout(15000);
+  // The standard CI entry runs tsc --noEmit, then ts-node/Mocha without dist.
+  // Use the exact production codec's source implementation in this module only.
+  // The real CLI continues to require its compiled codec and doctor checks it.
+  const nativeModule = require.cache[require.resolve('../scripts/xhs-native.cjs')]!;
+  const originalRequire = nativeModule.require;
+  before(() => {
+    nativeModule.require = function (id: string) {
+      if (id === '../dist/service/xhsDrafts/codec') {
+        return require('../src/service/xhsDrafts/codec');
+      }
+      return originalRequire.call(this, id);
+    };
+  });
+  after(() => { nativeModule.require = originalRequire; });
   let home: string,
     directory: string,
     day: string,
