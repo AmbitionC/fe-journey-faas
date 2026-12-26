@@ -42,6 +42,7 @@
     "bcryptjs": "^2.4.3",
     "cache-manager": "^5.2.3",
     "cache-manager-ioredis": "^2.1.0",
+    "jpeg-js": "0.4.4",
     "lodash": "^4.17.21",
     "mini-svg-data-uri": "^1.4.4",
     "mysql2": "^3.10.3",
@@ -49,6 +50,7 @@
     "node-fetch": "^2.7.0",
     "nodemailer": "^6.9.16",
     "openai": "4.104.0",
+    "pngjs": "7.0.0",
     "svg-captcha": "^1.4.0",
     "swagger-ui-dist": "^4.19.1",
     "typeorm": "^0.3.20"
