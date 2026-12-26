@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One explicitly enabled invocation. No timer, network discovery, model or publishing client.
+// The --library entry is driven by local Codex. Keep legacy file handoff separate.
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
@@ -13,7 +13,7 @@ function client(base, token) {
   if (!token || (base !== liveBase && !/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base)))
     throw Error('需要已授权的管理端及会话');
   return async (route, data) => {
-    const post = route === 'command' || route === 'upload';
+    const post = route === 'command' || route === 'upload' || route === 'lease';
     const suffix = post ? '' : '?' + new URLSearchParams(data);
     const res = await fetch(`${base}/xhs-drafts/${route}${suffix}`, {
       method: post ? 'POST' : 'GET',
@@ -22,8 +22,16 @@ function client(base, token) {
       headers: { token, ...(post && { 'content-type': 'application/json' }) },
       body: post ? JSON.stringify(data) : undefined,
     });
-    if (route === 'detail' && res.status === 404) return null;
+    if (route === 'detail' && res.status === 404) {
+      const missing = await res.json().catch(() => null);
+      if (missing?.success === false && missing.message === '该日期和栏目暂无草稿') return null;
+      throw Object.assign(Error('草稿接口不可用'), { status: 404 });
+    }
     if (!res.ok) throw Object.assign(Error('请求未成功'), { status: res.status });
+    if (route === 'image') {
+      if (!/^image\/(png|jpeg)\b/i.test(res.headers.get('content-type') || '')) throw Error('图片读取失败');
+      return Buffer.from(await res.arrayBuffer());
+    }
     const reply = await res.json();
     if (!reply.success) throw Error('请求未成功');
     return reply.data;
@@ -252,7 +260,12 @@ async function runSlots(slots, { api, produce }, day) {
 
 module.exports = { runDaily, client, fromDirectory, shanghaiDay };
 
-if (require.main === module) {
+if (require.main === module && process.argv[2] === '--library') {
+  require('./xhs-library.cjs').main(process.argv.slice(3)).catch(e => {
+    console.error(JSON.stringify({ state: 'stopped', reason: e.reason || 'unavailable', http: Number(e.status) || undefined }));
+    process.exitCode = 1;
+  });
+} else if (require.main === module) {
   (async () => {
     const config = process.argv[2] ? JSON.parse(await fs.readFile(process.argv[2], 'utf8')) : {};
     if (config.enabled !== true) return console.log('每日入库未启用');

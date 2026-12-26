@@ -12,6 +12,12 @@ import { RedisService } from '@midwayjs/redis';
 import { assertAdmin, resolveUserInfo } from '../common/admin.guard';
 import { DraftError } from '../service/xhsDrafts/model';
 import { XhsDraftService } from '../service/xhsDrafts';
+import {
+  issueWriter,
+  protectedSlot,
+  writerActor,
+  writerView,
+} from '../service/xhsDrafts/writer';
 
 @Provide()
 export class XhsDraftHTTPService {
@@ -21,23 +27,42 @@ export class XhsDraftHTTPService {
 
   private async admin(
     operation: string,
-    run: (actor: string) => Promise<unknown>
+    run: (actor: string) => Promise<unknown>,
+    input?: any
   ) {
     this.ctx.set('Cache-Control', 'private, no-store');
     this.ctx.set('X-Content-Type-Options', 'nosniff');
     this.ctx.set('Referrer-Policy', 'no-referrer');
-    const info = await resolveUserInfo(this.ctx, this.redisService);
-    if (!info?.userId || String(info.userId).startsWith('guest:')) {
-      this.ctx.status = 401;
-      return { success: false, message: '请先登录管理后台' };
-    }
     try {
-      await assertAdmin({ userInfo: info }, this.redisService);
-    } catch {
-      this.ctx.status = 403;
-      return { success: false, message: '仅管理员可访问草稿库' };
-    }
-    try {
+      const token = this.ctx.header?.token;
+      if (typeof token === 'string' && token.startsWith('xdw_')) {
+        const actor = await writerActor(
+          this.redisService,
+          token,
+          operation,
+          input
+        );
+        if (operation !== 'detail') {
+          const row = await this.drafts.detail(input).catch(err => {
+            if (err instanceof DraftError && err.status === 404) return null;
+            throw err;
+          });
+          if (row && protectedSlot(row))
+            throw new DraftError('此稿已受保护', 409);
+        }
+        const value = await run(actor);
+        return Buffer.isBuffer(value)
+          ? value
+          : { success: true, data: writerView(value) };
+      }
+      const info = await resolveUserInfo(this.ctx, this.redisService);
+      if (!info?.userId || String(info.userId).startsWith('guest:'))
+        throw new DraftError('请先登录管理后台', 401);
+      try {
+        await assertAdmin({ userInfo: info }, this.redisService);
+      } catch {
+        throw new DraftError('仅管理员可访问草稿库', 403);
+      }
       const data = await run(String(info.userId));
       return Buffer.isBuffer(data) ? data : { success: true, data };
     } catch (err) {
@@ -56,6 +81,15 @@ export class XhsDraftHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsDraftLease',
+    path: '/xhs-drafts/lease',
+    method: 'post',
+  })
+  async lease() {
+    return this.admin('lease', actor => issueWriter(this.redisService, actor));
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     functionName: 'xhsDraftList',
     path: '/xhs-drafts/list',
     method: 'get',
@@ -70,7 +104,7 @@ export class XhsDraftHTTPService {
     method: 'get',
   })
   async detail(@Query(ALL) query: any) {
-    return this.admin('detail', () => this.drafts.detail(query));
+    return this.admin('detail', () => this.drafts.detail(query), query);
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -88,7 +122,11 @@ export class XhsDraftHTTPService {
     method: 'post',
   })
   async command(@Body(ALL) body: any) {
-    return this.admin('command', actor => this.drafts.command(body, actor));
+    return this.admin(
+      'command',
+      actor => this.drafts.command(body, actor),
+      body
+    );
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -97,7 +135,7 @@ export class XhsDraftHTTPService {
     method: 'post',
   })
   async upload(@Body(ALL) body: any) {
-    return this.admin('upload', actor => this.drafts.upload(body, actor));
+    return this.admin('upload', actor => this.drafts.upload(body, actor), body);
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -106,10 +144,14 @@ export class XhsDraftHTTPService {
     method: 'get',
   })
   async image(@Query(ALL) query: any) {
-    return this.admin('image', async () => {
-      const { format, bytes } = await this.drafts.image(query);
-      this.ctx.set('Content-Type', `image/${format}`);
-      return bytes;
-    });
+    return this.admin(
+      'image',
+      async () => {
+        const { format, bytes } = await this.drafts.image(query);
+        this.ctx.set('Content-Type', `image/${format}`);
+        return bytes;
+      },
+      query
+    );
   }
 }

@@ -1,0 +1,318 @@
+import * as assert from 'assert';
+import { tmpdir } from 'os';
+import * as fs from 'fs/promises';
+import { join } from 'path';
+import { spawn } from 'child_process';
+import { once } from 'events';
+import { sha } from '../src/service/xhsDrafts/model';
+import { fixture } from './xhsDrafts.fixture';
+
+const { shanghaiDay, client } = require('../scripts/xhs-daily.cjs');
+const { locked, readState } = require('../scripts/xhs-private.cjs');
+const { orderedQuestions } = require('../scripts/xhs-sources.cjs');
+const { step } = require('../scripts/xhs-library.cjs');
+
+const expectReason = (reason: string) => (error: any) =>
+  error.reason === reason;
+describe('本地成品任务 / 失败关闭与断点', function () {
+  this.timeout(15000);
+  let home: string,
+    directory: string,
+    day: string,
+    source: string,
+    sourceHash: string,
+    slot: string,
+    api: any,
+    post: any;
+  const channel = 'interview';
+  beforeEach(async () => {
+    home = await fs.realpath(
+      await fs.mkdtemp(join(tmpdir(), 'daily-fixture-'))
+    );
+    directory = join(home, 'job');
+    day = shanghaiDay();
+    slot = join(directory, day, channel);
+    source = join(
+      home,
+      '.data-collector/reports/nowcoder-daily-content/2020-01-01/session-1/batch-1/abc.source.actual.private.json'
+    );
+    const url = 'https://www.nowcoder.com/discuss/1234';
+    const document = {
+      title: '示例-后端-一面',
+      source: 'nowcoder',
+      kind: 'post',
+      canonicalUrl: url,
+      publishedAt: '2020-01-01T12:00:00Z',
+      html: '<ol><li>自我介绍</li><li>介绍项目</li></ol>',
+      text: '本地单元测试',
+    };
+    const text = JSON.stringify({ document });
+    sourceHash = sha(text);
+    await fs.mkdir(join(source, '..'), { recursive: true });
+    await fs.writeFile(source, text);
+    await fs.mkdir(directory, { mode: 0o700 });
+    const row = {
+      channel,
+      url,
+      source,
+      sourceHash,
+      role: '后端',
+      company: '示例',
+      round: '一面',
+      count: 2,
+    };
+    await fs.writeFile(
+      join(directory, 'sources.json'),
+      JSON.stringify({ version: 1, rows: [row] })
+    );
+    post = {
+      sourceHash,
+      channel,
+      checked: true,
+      title: '示例后端一面',
+      intro: '整理自候选人自述。',
+      questions: ['自我介绍。', '介绍项目。'],
+      tags: ['面经'],
+      prompts: ['fixture-only'],
+    };
+    api = fixture().api;
+  });
+  afterEach(async () => {
+    if (home) await fs.rm(home, { recursive: true, force: true });
+  });
+  const run = (action = 'run', input = {}, options = {}) =>
+    step({
+      directory,
+      day,
+      channel,
+      home,
+      generated: join(home, 'generated_images'),
+      action,
+      input,
+      api,
+      thread: 'test-id',
+      ...options,
+    });
+
+  it('北京时区跨天、原序列表和分段问法保留任务，拒绝编号缺口', () => {
+    assert.strictEqual(
+      shanghaiDay(new Date('2020-12-31T15:59:59Z')),
+      '2020-12-31'
+    );
+    assert.strictEqual(
+      shanghaiDay(new Date('2020-12-31T16:00:00Z')),
+      '2021-01-01'
+    );
+    assert.deepStrictEqual(
+      orderedQuestions('背景<br>1. 检查A<br/>2. 检查B<br>#末尾'),
+      ['检查A', '检查B']
+    );
+    assert.deepStrictEqual(
+      orderedQuestions(
+        '2020.01.01<br/>一、主题<br>301、302 如何选择？<br>二、算法<br>编程任务'
+      ),
+      ['301、302 如何选择？', '编程任务']
+    );
+    assert.throws(
+      () => orderedQuestions('1. 检查A<br/>3. 检查B'),
+      expectReason('structure')
+    );
+    assert.throws(
+      () => orderedQuestions('只有一段回答'),
+      expectReason('structure')
+    );
+  });
+  it('日槽先读已有结果，无本地稿也不重新生产；保护稿不进入写入路径', async () => {
+    const calls = [];
+    const seen = async (route, data) => {
+      calls.push([route, data.action]);
+      return { ready: true, revision: 9 };
+    };
+    assert.strictEqual((await run('run', {}, { api: seen })).stage, 'kept');
+    assert.deepStrictEqual(calls, [
+      ['detail', undefined],
+      ['command', 'verify'],
+    ]);
+    for (const row of [
+      { protected: true },
+      { status: 'published' },
+      { reviewed: {} },
+      { origin: 'manual' },
+      { hasCopy: true, edition: false },
+    ]) {
+      const read = async route => {
+        assert.strictEqual(route, 'detail');
+        return row;
+      };
+      assert.strictEqual(
+        (await run('render', {}, { api: read })).stage,
+        'protected'
+      );
+    }
+    assert.strictEqual(await readState(join(slot, 'manifest.json')), null);
+    await assert.rejects(
+      run('run', {}, { day: '2000-01-01' }),
+      expectReason('scope')
+    );
+  });
+  it('选材只用经复核的快照，重复来源、错位删题和私有提示在出图前停止', async () => {
+    const selected = await run();
+    assert.strictEqual(selected.stage, 'compose');
+    assert.ok(!(await fs.readFile(selected.file, 'utf8')).includes('nowcoder'));
+    await assert.rejects(
+      run('plan', { ...post, sourceHash: sha('other') }),
+      expectReason('unapproved_source')
+    );
+    await assert.rejects(
+      run('plan', { ...post, questions: ['只有一题'] }),
+      expectReason('coverage')
+    );
+    await assert.rejects(
+      run('plan', { ...post, prompts: ['https://private.invalid'] }),
+      expectReason('prompt')
+    );
+    await assert.rejects(
+      run('plan', { ...post, checked: false }),
+      expectReason('approval')
+    );
+    await fs.appendFile(source, ' ');
+    await assert.rejects(run('plan', post), expectReason('source_changed'));
+    const prior = join(directory, '2000-12-31', channel);
+    await fs.mkdir(prior, { recursive: true });
+    await fs.writeFile(
+      join(prior, 'manifest.json'),
+      JSON.stringify({ source: { sourceHash } })
+    );
+    await assert.rejects(run(), expectReason('source_exhausted'));
+    assert.strictEqual(await readState(join(slot, 'manifest.json')), null);
+  });
+  it('预先落盘一次性调用记录，并发仅放行一次；结果未知要核对，不自动重试', async () => {
+    assert.strictEqual((await run('plan', post)).stage, 'render');
+    const attempts = await Promise.allSettled([run('render'), run('render')]);
+    const outputs = attempts.filter(
+      (x: any) => x.status === 'fulfilled'
+    ) as any[];
+    assert.strictEqual(outputs.length, 1);
+    const ticket = outputs[0].value;
+    assert.strictEqual(ticket.stage, 'native');
+    const manifest = await readState(join(slot, 'manifest.json'));
+    const attempt = manifest.pages[0].attempts[0];
+    assert.ok(
+      attempt.pending &&
+        attempt.id === ticket.attempt &&
+        attempt.promptHash === sha(ticket.prompt)
+    );
+    assert.strictEqual(attempt.model, null);
+    assert.strictEqual((await run()).stage, 'reconcile');
+    await assert.rejects(run('render'), expectReason('do_not_regenerate'));
+    await assert.rejects(
+      run('capture', { attempt: ticket.attempt, file: source }),
+      expectReason('native_path')
+    );
+    await assert.rejects(
+      run('unavailable', { attempt: 'wrong' }),
+      expectReason('ticket')
+    );
+    await assert.rejects(
+      run('unavailable', { attempt: ticket.attempt }),
+      expectReason('image_unavailable')
+    );
+    const failed = await api('detail', { day, channel, slot: 1 });
+    assert.ok(
+      failed.failureCode === 'image' && !failed.ready && !failed.hasCopy
+    );
+    assert.strictEqual((await run()).stage, 'incomplete');
+    await assert.rejects(
+      run('retry', { attempt: ticket.attempt }),
+      expectReason('do_not_regenerate')
+    );
+    const retry = await run('retry', {
+      attempt: ticket.attempt,
+      confirmedNoImage: true,
+      toolAvailable: true,
+    });
+    assert.notStrictEqual(retry.attempt, ticket.attempt);
+    await assert.rejects(
+      run('unavailable', { attempt: retry.attempt }),
+      expectReason('image_unavailable')
+    );
+    await assert.rejects(
+      run('retry', {
+        attempt: retry.attempt,
+        confirmedNoImage: true,
+        toolAvailable: true,
+      }),
+      expectReason('do_not_regenerate')
+    );
+    assert.strictEqual(
+      (await api('detail', { day, channel, slot: 1 })).revision,
+      failed.revision
+    );
+    assert.ok(
+      !(await fs.readFile(join(slot, 'events.jsonl'), 'utf8')).includes(
+        'fixture-only'
+      )
+    );
+  });
+  it('同目录跨进程互斥，强杀持锁进程后内核自动释放', async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        `require(process.argv[1]).locked(process.argv[2],async()=>{
+       process.stdout.write('locked'); await new Promise(()=>setInterval(()=>{},10000))
+    })`,
+        require.resolve('../scripts/xhs-private.cjs'),
+        slot,
+      ],
+      { env: {}, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const exited = once(child, 'exit');
+    try {
+      const response = await Promise.race([
+        once(child.stdout!, 'data'),
+        exited,
+      ]);
+      assert.strictEqual(String(response[0]), 'locked');
+      await assert.rejects(
+        locked(slot, () => true),
+        expectReason('busy')
+      );
+    } finally {
+      child.kill('SIGKILL');
+      await exited;
+    }
+    assert.strictEqual(await locked(slot, () => true), true);
+  });
+  it('跨目录链接、计划篡改、普通 404 和鉴权失败不会启动生成', async () => {
+    await run('plan', post);
+    const file = join(slot, 'manifest.json');
+    const manifest = await readState(file);
+    manifest.pages[0].prompt = 'changed';
+    await fs.writeFile(file, JSON.stringify(manifest));
+    await assert.rejects(run('render'), expectReason('frozen'));
+    const link = join(home, 'link');
+    await fs.symlink(directory, link);
+    await assert.rejects(
+      run('run', {}, { directory: link }),
+      expectReason('private_directory')
+    );
+    const fetch0 = global.fetch;
+    try {
+      global.fetch = async () =>
+        new Response('route not found', { status: 404 });
+      await assert.rejects(
+        client('http://127.0.0.1:8000', 'fixture')('detail', {}),
+        { status: 404 }
+      );
+      global.fetch = async () =>
+        new Response('session expired', { status: 401 });
+      await assert.rejects(
+        run('run', {}, { api: client('http://127.0.0.1:8000', 'fixture') }),
+        { status: 401 }
+      );
+    } finally {
+      global.fetch = fetch0;
+    }
+  });
+});

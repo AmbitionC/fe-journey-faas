@@ -4,6 +4,7 @@ import { InterviewQuestionIndexService } from '../interview/questionIndex';
 import { maskPhone } from '../annotation/admin';
 import { XhsDraftAssets, prepareImage, imageBytes } from './assets';
 import { XhsDraftStore } from './store';
+import { editionOf } from './edition';
 import {
   Action,
   copyOf,
@@ -154,7 +155,11 @@ export class XhsDraftService {
           reviewed: !!reviewed,
           at,
           status,
-          sourceCount: sources.length + Number(!!row.snapshot.evidence),
+          sourceCount:
+            sources.length +
+            Number(!!row.snapshot.evidence || !!row.snapshot.edition),
+          edition: !!row.snapshot.edition,
+          ready: publicRow(row).ready,
           tagCount: row.snapshot.tags.length,
         };
       }),
@@ -227,6 +232,7 @@ export class XhsDraftService {
       ...snapshot,
       expected: count,
       failure,
+      verifiedAt: undefined,
       reviewed: undefined,
     });
   }
@@ -256,10 +262,12 @@ export class XhsDraftService {
       const copy = copyOf(input, sources);
       if (input.completeArticle != null)
         copy.completeArticle = input.completeArticle;
+      if (input.edition != null)
+        copy.edition = editionOf(input.edition, copy, scope);
       this.requireCoverage(copy, scope);
       const hashes: string[] = input.hashes;
       if (
-        !sources.length ||
+        (!sources.length && !copy.edition) ||
         !copy.tags.length ||
         !Array.isArray(hashes) ||
         hashes.length !== copy.expected ||
@@ -269,6 +277,12 @@ export class XhsDraftService {
         throw new DraftError('日稿需要原题、标签和每张实际图片的有序摘要');
       const fingerprint = sha(JSON.stringify({ copy, hashes }));
       if (current?.plan?.fingerprint === fingerprint) return this.detailOf(old);
+      if (
+        current?.edition ||
+        (copy.edition &&
+          (current?.title || input.revision !== (old?.revision || 0)))
+      )
+        throw stale();
       // A broken, unaccepted file can be replaced. Pin the entire copy and accepted prefix.
       const repair =
         current?.plan &&
@@ -305,6 +319,7 @@ export class XhsDraftService {
     if (action === 'failed') {
       if (
         current?.manual ||
+        current?.reviewed ||
         (current?.title && current.images.length === current.expected)
       )
         throw stale();
@@ -339,6 +354,28 @@ export class XhsDraftService {
       )
         throw stale();
       await this.verifyAssets(scope, old, actor);
+      if (current.edition) {
+        editionOf(current.edition, current, scope);
+        if (current.verifiedAt && !current.failure) return this.detailOf(old);
+        if (
+          !Array.isArray(input.previewDigests) ||
+          input.previewDigests.length !== current.expected ||
+          current.images.some(
+            (img, i) =>
+              img.digest !== input.previewDigests[i] ||
+              img.original !== current.plan.hashes[i]
+          )
+        )
+          throw new DraftError('需要按顺序读回并验证全部私有图片', 409);
+        return this.detailOf(
+          await this.append(scope, old, actor, 'verified', {
+            ...current,
+            verifiedAt: new Date().toISOString(),
+            failure: undefined,
+            reviewed: undefined,
+          })
+        );
+      }
       // A routine retry is read-only. Recovery never grants a human review.
       if (current.failure !== 'storage') return this.detailOf(old);
       return this.detailOf(
@@ -350,6 +387,7 @@ export class XhsDraftService {
       );
     }
     if (action === 'save') {
+      if (current?.edition || input.edition != null) throw stale();
       const copy = copyOf(
         input,
         await this.verifySources(input.sources, input.completeArticle)
@@ -381,7 +419,9 @@ export class XhsDraftService {
       throw new DraftError('请先保存草稿');
     if (
       !current.title ||
-      (!current.sources.length &&
+      (current.edition && (!current.verifiedAt || current.failure)) ||
+      (!current.edition &&
+        !current.sources.length &&
         !(scope.channel === 'traffic' && current.evidence)) ||
       !current.tags.length ||
       !current.expected ||
@@ -401,6 +441,7 @@ export class XhsDraftService {
     )
       throw new DraftError('预览与当前版本不一致，请重新载入并逐张核对', 409);
     await this.verifySources(current.sources, current.completeArticle);
+    if (current.edition) editionOf(current.edition, current, scope);
     evidenceOf(current.evidence, scope.channel, current.manual);
     this.requireCoverage(current, scope);
     await this.verifyAssets(scope, old, actor);
@@ -443,7 +484,9 @@ export class XhsDraftService {
     const daily = input.mode === 'daily';
     if (!daily && input.mode !== 'manual')
       throw new DraftError('请选择上传方式');
+    if (s.edition && !daily) throw stale();
     if (daily && (s.manual || !s.plan)) throw stale();
+    if (s.edition && (s.reviewed || s.publishedAt)) throw stale();
     let raw: Buffer;
     try {
       raw = imageBytes(input.dataBase64);
@@ -463,8 +506,24 @@ export class XhsDraftService {
       return this.detailOf(old);
     }
     if (s.publishedAt || input.revision !== old.revision) throw stale();
-    if (daily && s.plan.hashes[s.images.length] !== original)
+    // Recovery is restricted to an already committed blob in its frozen position.
+    const restoring =
+      s.edition && same && s.failure === 'storage' && input.repair === true;
+    if (
+      daily &&
+      s.plan.hashes[restoring ? s.images.indexOf(same) : s.images.length] !==
+        original
+    )
       throw new DraftError('图片内容或顺序与日稿清单不一致，未覆盖', 409);
+    if (input.repair && !restoring) throw stale();
+    if (restoring) {
+      try {
+        await this.assets.read(s.folder, same);
+        return this.detailOf(old);
+      } catch (err) {
+        if (!(err instanceof DraftError) || err.status !== 503) throw err;
+      }
+    }
     if (!same && s.images.length >= s.expected)
       throw new DraftError('已达到计划张数，请先调整计划或移除旧图');
 
@@ -472,15 +531,18 @@ export class XhsDraftService {
     try {
       result = await prepareImage(raw, s.folder);
     } catch (err) {
-      await this.failed(
-        scope,
-        old,
-        actor,
-        err.status === 400 ? 'image' : 'processing'
-      );
+      if (!restoring)
+        await this.failed(
+          scope,
+          old,
+          actor,
+          err.status === 400 ? 'image' : 'processing'
+        );
       throw err;
     }
     const { image, bytes } = result;
+    if (restoring && (image.id !== same.id || image.digest !== same.digest))
+      throw stale();
     if (!same && s.images.some(i => i.id === image.id)) {
       if (daily) await this.failed(scope, old, actor, 'image');
       throw new DraftError('图片内容重复');
@@ -496,7 +558,8 @@ export class XhsDraftService {
       images: same ? s.images : [...s.images, image],
       manual: s.manual || !daily,
       reviewed: undefined,
-      failure: undefined,
+      verifiedAt: undefined,
+      failure: restoring ? s.failure : undefined,
     };
     try {
       return await this.detailOf(

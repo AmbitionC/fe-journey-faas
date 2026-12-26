@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { maskPhone } from '../annotation/admin';
+import type { Edition } from './edition';
 
 export type Channel = 'interview' | 'traffic';
 export type Scope = { day: string; channel: Channel; slot: number };
@@ -17,6 +18,7 @@ export type Copy = {
   sources: Source[];
   completeArticle?: string;
   evidence?: Evidence;
+  edition?: Edition;
   expected: number;
 };
 export type ImageRef = {
@@ -36,6 +38,7 @@ export type Snapshot = Copy & {
   failure?: Failure;
   reviewed?: { at: string; actor: string; note: string };
   publishedAt?: string;
+  verifiedAt?: string;
 };
 export type Action =
   | 'save'
@@ -55,7 +58,7 @@ export type RecordRow = Scope & {
 };
 
 export const failureLabels = {
-  source: '面经来源未核实',
+  source: '稿件来源未核实',
   copy: '文案生成失败',
   image: '配图未生成或文件校验失败',
   processing: '配图处理暂不可用，可稍后重试',
@@ -189,6 +192,14 @@ export function publicRow(row: RecordRow) {
   return {
     ...meta,
     actor: maskPhone(row.actor),
+    edition: !!s.edition,
+    ready: !!(
+      s.edition &&
+      s.verifiedAt &&
+      !s.failure &&
+      s.expected &&
+      s.images.length === s.expected
+    ),
     title: s.title,
     body: s.body,
     tags: s.tags,
