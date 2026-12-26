@@ -1,8 +1,8 @@
 /**
  * LLM 模型名的唯一真源（owner 2026-11-07：「DeepSeek 模型换到 4.1 Flash」）。
  *
- * DeepSeek 官方只给 `deepseek-flash` 这一个名字指向 V4.1-Flash（当前 V4.1-Flash-1017），
- * 没有带日期的显式 id。线上 FC 的 `LLM_MODEL` 环境变量是 Actions secret、仓库里看不到，
+ * 官方标准别名 `deepseek-flash` 当前路由到 V4.1-Flash-1214（2026-12-25 核对），
+ * 旧 Flash 与 vision-exp 仍兼容。第三方网关需另核。线上 FC 的 `LLM_MODEL` 在仓库里看不到，
  * 历史上可能还留着 deepseek-chat / deepseek-v4-flash 之类的旧名——官方对旧名要么已停用、
  * 要么临时转发，不该靠运气。于是这里把所有已知旧名统一归到 Flash，并在启动日志里说明；
  * 真正的新模型名（将来的 V4.1 Pro 等）仍可用环境变量指定。
@@ -17,7 +17,7 @@ const DEEPSEEK_LEGACY = new Set([
   'deepseek-v3.1',
   'deepseek-v3.2',
   'deepseek-v3.2-exp',
-  'deepseek-v4-flash', // 2026-09-10 下线，官方临时转发到 Flash
+  'deepseek-v4-flash', // 官方仍兼容，统一用标准别名
   'deepseek-v4-flash-vision-exp',
   'deepseek-v4-pro', // 2026-11-07 owner 定：全部换到 4.1 Flash
 ]);

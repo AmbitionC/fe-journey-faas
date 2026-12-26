@@ -39,6 +39,15 @@ resources:
         LLM_PROVIDER: ${env('LLM_PROVIDER')}
         LLM_API_KEY: ${env('LLM_API_KEY')}
         LLM_MODEL: ${env('LLM_MODEL')}
+        # 简历功能默认关闭。仅在主函数部署步骤注入，read 保留查询和删除。
+        RESUME_MODE: ${env('RESUME_MODE')}
+        RESUME_REPORT_KEY: ${env('RESUME_REPORT_KEY')}
+        RESUME_DB_USER: ${env('RESUME_DB_USER')}
+        RESUME_DB_PASS: ${env('RESUME_DB_PASS')}
+        RESUME_DEEPSEEK_API_KEY: ${env('RESUME_DEEPSEEK_API_KEY')}
+        RESUME_FREE_DAILY: ${env('RESUME_FREE_DAILY')}
+        RESUME_MEMBER_DAILY: ${env('RESUME_MEMBER_DAILY')}
+        RESUME_MAX_ATTEMPTS: ${env('RESUME_MAX_ATTEMPTS')}
         # 内容管理(content)模块:GitHub 真相源 + OSS 分发 + CI 同步
         GITHUB_TOKEN: ${env('GITHUB_TOKEN')}
         GITHUB_API_BASE: https://api.github.com/repos/AmbitionC/front-end-journey-resource
