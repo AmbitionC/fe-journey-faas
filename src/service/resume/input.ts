@@ -150,7 +150,35 @@ export function sensitive(text: string): boolean {
   );
 }
 
+// A label can resemble a name followed by a job. Only a complete title
+// disambiguates it. Check extra names even below the header cut-off.
+const targetField =
+  /^(?:([\u3400-\u9fff·]{2,4}|[a-z]+ [a-z]+)[ |·丨/—–-]+)?(?:求职方向|求职意向|目标岗位|职业方向|desired +role\b)(?:[ :|·丨/—–=-]+|为)?(.+)$/i;
+const chineseTitle =
+  /(?:(?:Java|Python|Go|AI) *)?(?:前端|后端|全栈|软件|算法|运维|测试|数据(?:库)?)(?:开发|研发|测试)?(?:工程师|架构师|研究员|分析师|实习生)?|(?:Java|Python|Go|AI) *(?:开发|研发)?工程师|产品经理/i;
+const englishTitle =
+  /(?:(?:back[ -]?end|front[ -]?end|full[ -]?stack|software|Java|Python|Go|AI|QA|data|devops) +)?(?:engineer|developer|designer)|data scientist|product manager/i;
+
+function nameInTarget(text: string): boolean | undefined {
+  const match = targetField.exec(text);
+  if (!match) return;
+  const [, prefix, value] = match;
+  if (prefix) return true;
+  const title = chineseTitle.exec(value)?.[0] ?? englishTitle.exec(value)?.[0];
+  if (title === value) return false;
+  // Inspect a copy only. Ambiguous text still goes through the original checks.
+  const rest = (title ? value.replace(title, '') : value)
+    .replace(/[\s\p{P}|丨]+/gu, ' ')
+    .trim();
+  if (title && /^[\u3400-\u9fff]{2,5}$/.test(rest.replace(/ /g, '')))
+    return true;
+  if (/(?:^| )(?:[\u3400-\u9fff]{2,3}|[a-z]+ [a-z]+)(?: |$)/i.test(rest))
+    return true;
+}
+
 function identifiableHeader(text: string, id: number): boolean {
+  const risk = nameInTarget(text.normalize('NFKC'));
+  if (risk !== undefined) return risk;
   if (
     id > 6 ||
     /^(?:项目[一二三四五六七八九十]|求职意向|个人简历|求职简历|项目实战|简要介绍|专业背景|校园经历|获奖情况|核心能力|个人信息|工作经验|教育经历|教育背景|项目经历|工作经历|实习经历|自我评价|技能清单|专业技能|个人简介|职业技能|基本信息|简历|项目|技能|项目经验|个人优势)$/.test(

@@ -93,6 +93,79 @@ describe('resume minimal input and evidence contract', () => {
     }
   });
 
+  it('accepts labeled job targets with original text and ids, even in the first six rows', () => {
+    for (const text of [
+      '求职方向 后端开发',
+      '目标岗位｜前端开发工程师',
+      '职业方向 / 软件测试',
+      '求职意向：数据分析师',
+      '目标岗位  Java 后端开发',
+      '求职方向为后端开发',
+      '求职方向后端开发',
+      'Desired Role Backend Developer',
+      'desired role: Software Engineer',
+      'DESIRED ROLE — ENGINEER',
+      '目标岗位：计算机视觉与多模态算法研究',
+      '求职方向：数据开发',
+      '目标岗位：前端架构师',
+      '职业方向：机器学习',
+      '求职方向：人工智能',
+      '职业方向：数据库开发',
+      'Desired Role: Data Scientist',
+      'Desired Role: Product Manager',
+      '目标岗位 Java 开发工程师',
+      '求职方向 AI 工程师',
+      'Desired Role QA Engineer',
+      'Desired Role Java Developer',
+    ]) {
+      const b = body();
+      b.document.blocks[1].text = text;
+      assert.deepEqual(parseInput(b).document.blocks[1], {
+        id: 3,
+        page: 1,
+        text,
+      });
+    }
+  });
+
+  it('rejects names and identifiers in job target fields without relying on flags', () => {
+    for (const text of [
+      '求职方向 后端开发 合成甲',
+      '目标岗位：合成乙',
+      '职业方向：后端开发 | 合成丙',
+      '求职方向：合成丁 后端开发',
+      'Desired Role: Synthetic Person',
+      'Desired Role Backend Developer | Synthetic Person',
+      '目标岗位 前端开发 | 姓名：合成甲',
+      '求职方向 后端开发 100 0000 0000',
+      '职业方向：软件测试 qa@example.invalid',
+      '求职方向 后端开发 / 年 龄 26 岁',
+      '目标岗位｜前端开发 籍贯：虚构市',
+      'Desired Role: Engineer | Name: Synthetic Person',
+      '求职方向后端开发 合成甲',
+      '目标岗位 后端开发（合成甲）',
+      '职业方向：软件测试，合成乙',
+      'Desired Role: Backend Developer (Synthetic Person)',
+      '合成甲 | 求职方向 后端开发',
+      'Synthetic Person | Desired Role: Backend Developer',
+      '求职方向：后端开发 / 合成甲 / 虚构乙',
+      '求职方向 后端开发 | 合成样例',
+      '目标岗位：后端开发 | 合 成 甲',
+    ]) {
+      const b = body();
+      b.document.flags = [];
+      b.document.blocks[1].text = text;
+      assert.throws(() => parseInput(b), /SENSITIVE/, text);
+      b.document.blocks = [
+        ...b.document.blocks.slice(2),
+        { id: 7, page: 1, text },
+      ];
+      b.document.paragraphs = 7;
+      b.document.pages[0].lines = 7;
+      assert.throws(() => parseInput(b), /SENSITIVE/, text);
+    }
+  });
+
   it('accepts technical actions intact without trusting browser flags', () => {
     const b = body();
     b.document.flags = [];
