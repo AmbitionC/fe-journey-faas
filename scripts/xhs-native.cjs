@@ -1,9 +1,31 @@
 'use strict';
 // Codex is the host. The CLI never launches an image provider or draws a substitute.
 const path = require('node:path');
+const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { sha, stamp, check, regular, atomic, locked, readState } = require('./xhs-private.cjs');
 const { validPrompt } = require('./xhs-sources.cjs');
+
+const nativeName = /^exec-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(png|jpe?g)$/i;
+
+async function flatInventory(root) {
+  if (!root) return undefined;
+  try {
+    check((await fs.realpath(root)) === root, 'native_path');
+    const st = await fs.lstat(root);
+    check(st.isDirectory() && st.uid === process.getuid(), 'native_path');
+    const names = (await fs.readdir(root)).filter(name => nativeName.test(name));
+    check(names.length <= 4096, 'native_path');
+    return names.map(sha).sort();
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+}
+
+function flatReceiptHash(a) {
+  return sha(JSON.stringify([a.id, a.threadHash, a.plan, a.page, a.output, a.digest, a.flatHintHash, a.flatBeforeHash]));
+}
 
 function inspect(bytes) {
   check(bytes.length <= 4 * 1024 * 1024, 'oversize');
@@ -55,6 +77,7 @@ function checkPage(state, page, i) {
       page.asset.file === i + 1 + '-v' + a.promptVersion + '.' + page.asset.format,
     'receipt'
   );
+  if (a.flatHintHash) check(a.flatReceipt === flatReceiptHash(a), 'receipt');
   if (state.version === 2)
     check(
       a.page === i + 1 &&
@@ -75,6 +98,7 @@ async function imageStep({
   state,
   dir,
   generated,
+  flatGenerated,
   action,
   input,
   save,
@@ -111,6 +135,7 @@ async function imageStep({
       model: null,
       threadHash: sha(thread),
       pending: true,
+      flatBefore: await flatInventory(flatGenerated),
     };
     page.attempts.push(a);
     await save();
@@ -130,19 +155,40 @@ async function imageStep({
     if (action === 'unavailable') {
       a.pending = false;
       a.failure = 'image_unavailable';
+      if (Array.isArray(a.flatBefore)) {
+        a.flatBeforeHash = sha(JSON.stringify(a.flatBefore));
+        delete a.flatBefore;
+      }
       await save();
       check(false, 'image_unavailable');
     }
+    check(typeof input.file === 'string' && path.resolve(input.file) === input.file, 'native_path');
     const name = path.basename(input.file);
     const owner = path.dirname(input.file);
-    check(
-      path.dirname(owner) === generated &&
-        sha(path.basename(owner)) === a.threadHash &&
-        /^exec-[a-f0-9-]{36}\.(png|jpe?g)$/i.test(name),
-      'native_path'
-    );
-    const bytes = await regular(input.file, owner, 4 * 1024 * 1024, Date.parse(a.requestedAt));
+    const flat = !!flatGenerated && owner === flatGenerated;
+    const nested = path.dirname(owner) === generated && sha(path.basename(owner)) === a.threadHash;
+    check(nativeName.test(name) && (flat || nested), 'native_path');
+    if (flat) {
+      // The flat host has no per-thread directory. Require the exact trusted tool
+      // callback, its own attempt/thread, a snapshot taken before requesting, and
+      // fresh file identity. A path guessed from a directory listing is not a receipt.
+      check(
+        sha(thread) === a.threadHash &&
+          Array.isArray(a.flatBefore) &&
+          !a.flatBefore.includes(sha(name)) &&
+          (await fs.realpath(flatGenerated)) === flatGenerated,
+        'native_path'
+      );
+      check(
+        input.outputHint === `Generated images are saved to ${flatGenerated} as ${input.file} by default.` &&
+          typeof input.sha256 === 'string' &&
+          /^[a-f0-9]{64}$/.test(input.sha256),
+        'native_receipt'
+      );
+    }
+    const bytes = await regular(input.file, owner, 4 * 1024 * 1024, Date.parse(a.requestedAt), flat);
     const info = inspect(bytes);
+    if (flat) check(info.sha256 === input.sha256, 'native_receipt');
     check(
       !state.pages.some(
         p => p.asset?.sha256 === info.sha256 || p.asset?.readback === info.readback
@@ -163,6 +209,14 @@ async function imageStep({
       await atomic(path.join(dir, file), bytes);
       page.asset = { ...info, file };
       Object.assign(a, { pending: false, output: name, returnedAt: stamp(), digest: info.sha256 });
+      if (Array.isArray(a.flatBefore)) {
+        a.flatBeforeHash = sha(JSON.stringify(a.flatBefore));
+        delete a.flatBefore;
+      }
+      if (flat) {
+        a.flatHintHash = sha(input.outputHint);
+        a.flatReceipt = flatReceiptHash(a);
+      }
       await save();
     });
     await log('native_returned', { page: n, attempt: a.id, ...info });

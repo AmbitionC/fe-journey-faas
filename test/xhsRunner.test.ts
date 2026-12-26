@@ -291,6 +291,71 @@ describe('本地成品任务 / 失败关闭与断点', function () {
       )
     );
   });
+  it('扁平原生回执必须来自本次尝试、精确路径和真实哈希，旧图及其他线程拒绝', async () => {
+    const flat = join(home, 'native-flat');
+    await fs.mkdir(flat);
+    const receiptName = 'exec-69837c55-3381-4dc8-ac31-19304ed67663.png';
+    const oldName = 'exec-09e99d75-1ac3-470a-a339-7e0adff59146.png';
+    const file = join(flat, receiptName);
+    const prior = join(flat, oldName);
+    const png = require('pngjs').PNG.sync.write({
+      width: 720, height: 960, data: Buffer.alloc(720 * 960 * 4, 126),
+    });
+    await fs.writeFile(prior, png);
+    const opts = { flatGenerated: flat, api: async (route, data) => {
+      const result = await api(route, data);
+      return route === 'image' ? result.bytes : result;
+    } };
+    await run('plan', post, opts);
+    const { attempt } = await run('render', {}, opts);
+    const hint = (f: string) => `Generated images are saved to ${flat} as ${f} by default.`;
+    const receipt = (f: string) => ({ attempt, file: f, outputHint: hint(f), sha256: sha(png) });
+    await fs.writeFile(file, png);
+    await fs.utimes(prior, new Date(), new Date());
+    await assert.rejects(run('capture', receipt(prior), opts), expectReason('native_path'));
+    await assert.rejects(run('capture', receipt(file), { ...opts, thread: 'other-thread' }), expectReason('native_path'));
+    await assert.rejects(run('capture', { ...receipt(file), sha256: sha('wrong') }, opts), expectReason('native_receipt'));
+    await assert.rejects(run('capture', { ...receipt(file), outputHint: hint(prior) }, opts), expectReason('native_receipt'));
+    await assert.rejects(run('capture', { attempt, file }, opts), expectReason('native_receipt'));
+    const symlink = join(flat, 'exec-00112233-4455-6677-8899-aabbccddeeff.png');
+    await fs.symlink(file, symlink);
+    await assert.rejects(run('capture', receipt(symlink), opts), expectReason('path'));
+    const hardlink = join(flat, 'exec-00112233-4455-6677-8899-aabbccddeeee.png');
+    await fs.link(file, hardlink);
+    await assert.rejects(run('capture', receipt(hardlink), opts), expectReason('file'));
+    await fs.unlink(hardlink);
+    const captured = await run('capture', receipt(file), opts);
+    assert.equal(captured.stage, 'inspect');
+    assert.equal(captured.sha256, sha(png));
+    assert.equal((await run('run', {}, opts)).stage, 'inspect');
+    await assert.rejects(run('capture', receipt(file), opts), expectReason('ticket'));
+    await assert.rejects(run('render', {}, opts), expectReason('do_not_regenerate'));
+    const accepted = await run('accept', {
+      attempt, sha256: sha(png), pixels: true, text: true, privacy: true,
+    }, opts);
+    assert.equal(accepted.stage, 'commit');
+    const done = await run('run', {}, opts);
+    assert.equal(done.stage, 'ready');
+    const again = await run('run', {}, opts);
+    assert.equal(again.stage, 'kept');
+    assert.equal(again.revision, done.revision);
+  });
+  it('原先线程子目录的原生回执保持兼容', async () => {
+    const generated = join(home, 'generated_images');
+    const owner = join(generated, 'test-id');
+    await fs.mkdir(owner, { recursive: true });
+    await run('plan', post);
+    const { attempt } = await run('render');
+    const file = join(owner, 'exec-988cce8c-dfcf-4601-8e3d-e3c59ecabdbd.png');
+    const png = require('pngjs').PNG.sync.write({
+      width: 720, height: 960, data: Buffer.alloc(720 * 960 * 4, 126),
+    });
+    await fs.writeFile(file, png);
+    const captured = await run('capture', { attempt, file });
+    assert.equal(captured.stage, 'inspect');
+    assert.equal(captured.sha256, sha(png));
+  });
+
   it('同目录跨进程互斥，强杀持锁进程后内核自动释放', async () => {
     const child = spawn(
       process.execPath,

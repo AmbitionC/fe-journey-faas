@@ -150,6 +150,7 @@ async function step({
   api,
   home,
   generated,
+  flatGenerated,
   action,
   input = {},
   thread,
@@ -257,6 +258,7 @@ async function step({
         state,
         dir,
         generated,
+        flatGenerated,
         action,
         input,
         save,
@@ -388,6 +390,7 @@ async function main([target, action = 'run', channel, ...extra]) {
   process.umask(0o077);
   await privateDir(directory);
   const generated = path.resolve(env.CODEX_HOME || path.join(home, '.codex'), 'generated_images');
+  const flatGenerated = path.join(home, 'generated_images');
   check(generated.startsWith(home + '/'), 'native_path');
   const admin = local ? env.XHS_DRAFT_LOCAL_TOKEN : env.XHS_DRAFT_ADMIN_TOKEN;
   delete env.XHS_DRAFT_ADMIN_TOKEN;
@@ -436,6 +439,7 @@ async function main([target, action = 'run', channel, ...extra]) {
         api,
         home,
         generated,
+        flatGenerated,
         action,
         input,
         thread,

@@ -24,7 +24,7 @@ async function privateDir(dir) {
   );
 }
 
-async function regular(file, root, limit, fresh = 0) {
+async function regular(file, root, limit, fresh = 0, bornFresh = false) {
   const resolved = await fs.realpath(file);
   check(
     path.resolve(file) === resolved && resolved.startsWith((await fs.realpath(root)) + path.sep),
@@ -42,7 +42,8 @@ async function regular(file, root, limit, fresh = 0) {
         st.nlink === 1 &&
         st.size > 0 &&
         st.size <= limit &&
-        st.mtimeMs >= fresh,
+        st.mtimeMs >= fresh &&
+        (!bornFresh || (st.birthtimeMs >= fresh && st.ctimeMs >= fresh)),
       'file'
     );
     const data = await fd.readFile();
