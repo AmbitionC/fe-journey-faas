@@ -119,6 +119,9 @@ describe('本地成品任务 / 失败关闭与断点', function () {
     await assert.rejects(run('plan', { ...post, intro: '示例后端一面，原序问题如下。\n\n看完这场示例后端一面，我有点感慨。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '刚面完示例后端一面，被问懵了，项目取舍问得特别细。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '昨天去面试了示例后端一面，项目取舍问得特别细。' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '示例后端一面，刚面完，被问懵了，项目取舍问得特别细。' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '看完这场示例后端一面，有点感慨，项目取舍问得挺细。' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '示例后端一面，读完这场面试，我有点感慨，项目取舍问得挺细。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '整理自候选人自述。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '示例后端一面，我昨天面了该岗。' }), expectReason('context'));
     await assert.rejects(run('plan', { ...post, intro: '我刚面完示例后端一面，被问懵了。' }), expectReason('context'));
@@ -136,6 +139,16 @@ describe('本地成品任务 / 失败关闭与断点', function () {
     assert.equal(manifest.source.interview.presentation.introHash, sha(post.intro));
     assert.equal(manifest.source.interview.presentation.discussionHash, sha(post.discussion));
     assert.deepStrictEqual(manifest.source.interview.anchors.map(a => a[1]), post.questions.map(sha));
+  });
+  it('新版直接短首段可自然收束，空白仍明确拒绝', async () => {
+    await assert.rejects(run('plan', { ...post, intro: '' }), expectReason('context'));
+    await assert.rejects(run('plan', { ...post, intro: '   ' }), expectReason('context'));
+    const shortIntro = '示例后端一面。项目问得细。';
+    assert.ok(shortIntro.length < 20);
+    const planned = await run('plan', { ...post, intro: shortIntro, discussion: undefined });
+    assert.equal(planned.stage, 'render');
+    const manifest = await readState(join(slot, 'manifest.json'));
+    assert.equal(manifest.body, shortIntro + '\n\n1、自我介绍。\n2、介绍项目。');
   });
   it('北京时区跨天、原序列表和分段问法保留任务，拒绝编号缺口', () => {
     assert.strictEqual(

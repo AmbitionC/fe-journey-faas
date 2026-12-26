@@ -37,10 +37,10 @@ const answerMarker = /(?:标准答案|参考答案|答案|解答思路|答题思
 const knownListOnly = /我把题目按顺序放在下面了[。！？]?$/;
 const privateLocator = /https?:\/\/|\/Users\/|\b[a-f0-9]{32,}\b|(?:^|\D)1[3-9]\d{9}(?:$|\D)|[\w.+-]+@[\w-]+\./i;
 // New drafts reject the specific observer-review opening; historic v1 remains exact.
-const observerOpening = /(?:^|[。！？!?\n])\s*(?:看完|读完)(?:这场|这篇|这份)?[^。！？\n]{0,70}(?:面经|一面|二面|三面|终面|面试)[，,。\s]*(?:我(?:有点|觉得|感到|发现|想))/;
-const omittedPersona = /(?:^|[。！？!?\n])\s*(?:刚刚?|昨天|今天|前天|上周|亲自|亲身)(?:去)?(?:面(?:试)?(?:了|完(?:了)?)|参加了[^。！？\n]{0,12}面试)/;
+const observerOpening = /(?:^|[。！？!?，,；;：:\n])\s*(?:看完|读完)(?:这场|这篇|这份)?[^。！？\n]{0,70}(?:面经|一面|二面|三面|终面|面试)[，,。\s]*(?:我?(?:有点|觉得|感到|发现|想))/;
+const omittedPersona = /(?:^|[。！？!?，,；;：:\n])\s*(?:刚刚?|昨天|今天|前天|上周|亲自|亲身)(?:去)?(?:面(?:试)?(?:了|完(?:了)?)|参加了[^。！？\n]{0,12}面试)/;
 function editorialIntro(intro: string, title: string, context: string[], style: 'editorial-v1' | 'direct-v2') {
-  return intro.length >= 20 && intro.length <= 400 &&
+  return intro.length >= (style === 'editorial-v1' ? 20 : 1) && intro.length <= 400 &&
     (style === 'editorial-v1' ? intro.includes('我') : (!observerOpening.test(title + '\n' + intro) && !omittedPersona.test(title + '\n' + intro))) &&
     intro.split('\n\n').every(p => p && p.trim() === p && !/[\r\n]/.test(p)) &&
     !extraNumber.test(intro) && !knownListOnly.test(intro) && !unsupportedEditorial.test(title + '\n' + intro) &&

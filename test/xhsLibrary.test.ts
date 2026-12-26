@@ -78,6 +78,8 @@ describe('定时成品 / 整篇与独立观察', function () {
       } } },
     });
     for (const invalid of [
+      create('', ''),
+      create('   ', ''),
       create('整理自候选人自述。示例后端一面，我看了。'),
       create('看完这场示例后端一面，我有点感慨。'),
       { ...create(), title: '看完这场示例后端一面，我有点感慨' },
@@ -85,6 +87,9 @@ describe('定时成品 / 整篇与独立观察', function () {
       create('示例后端一面，原序问题如下。\n\n看完这场示例后端一面，我有点感慨。'),
       create('刚面完示例后端一面，被问懵了，项目取舍问得特别细。'),
       create('昨天去面试了示例后端一面，项目取舍问得特别细。'),
+      create('示例后端一面，刚面完，被问懵了，项目取舍问得特别细。'),
+      create('看完这场示例后端一面，有点感慨，项目取舍问得挺细。'),
+      create('示例后端一面，读完这场面试，我有点感慨，项目取舍问得挺细。'),
       create('看完示例后端一面，我觉得项目取舍更重要。'),
       create('示例后端一面，我昨天面了这个岗位。'),
       create('我刚面完示例后端一面，被问懵了。'),
@@ -113,6 +118,10 @@ describe('定时成品 / 整篇与独立观察', function () {
     assert.ok(!JSON.stringify(accepted).includes(sha(intro)));
     assert.ok(!JSON.stringify(accepted).includes(editionSource.url));
     assert.equal((await api('command', create())).revision, accepted.revision);
+    const { api: shortPost } = fixture();
+    const shortIntro = '示例后端一面。项目问得细。';
+    assert.ok(shortIntro.length < 20);
+    assert.equal((await shortPost('command', create(shortIntro, ''))).body, shortIntro + '\n\n' + lines);
     const { api: withoutDiscussion } = fixture();
     assert.equal((await withoutDiscussion('command', create(intro, ''))).body, intro + '\n\n' + lines);
     // v1 retains exact historic style and hashes, but cannot enter an empty slot.
