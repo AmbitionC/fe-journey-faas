@@ -195,11 +195,14 @@ describe('定时成品 / 整篇与独立观察', function () {
     controller.drafts = {
       detail: async () => ({ origin: 'manual', revision: 9, body: 'private' }),
     } as any;
-    assert.deepStrictEqual(await controller.detail(data), {
+    // Bootstrapped Midway extracts @Query(ALL) from the event. The isolated
+    // controller uses the argument directly. Supply the same scope to both.
+    const request = { ...data, query: data };
+    assert.deepStrictEqual(await controller.detail(request), {
       success: true,
       data: { protected: true, revision: 9 },
     });
-    await controller.image(data);
+    await controller.image(request);
     assert.strictEqual(ctx.status, 409);
     await controller.lease();
     assert.strictEqual(ctx.status, 403);
