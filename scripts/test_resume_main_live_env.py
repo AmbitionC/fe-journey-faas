@@ -9,13 +9,16 @@ class Guard(unittest.TestCase):
         self.live={**g.PROTECTED,**self.env,'DB_PASS':'synthetic-db'}
     def test_healthy_same_root_and_omissions(self):
         self.assertTrue(g.validate_live(self.plan,self.live,self.env)['sameRoot'])
+    def test_verified_exact_empty_is_equivalent_to_absence(self):
+        live={**self.live,**{k:'' for k in g.EMPTY_OPTIONAL}}
+        self.assertTrue(g.validate_live(self.plan,live,self.env)['sameRoot'])
     def test_before_accounts_for_existing_generated_values(self):
         self.plan['keys'].append('CODE_RUNNER_TOKEN'); self.plan['count']+=1
         live={**self.live,'CODE_RUNNER_TOKEN':'x'*4000}
         self.assertTrue(g.validate_live(self.plan,live,self.env)['sameRoot'])
         with self.assertRaises(ValueError):g.validate_live(self.plan,live,self.env,True)
     def test_fail_closed(self):
-        for patch in [{'RESUME_KEY':'other'},{'GITHUB_API_BASE':'explicit override'},{'ALIPAY_NOTIFY_URL':'changed'},{'PLAN_ENABLED':'false'},{'EMBEDDING_API_KEY':''},{'UNKNOWN':'value'}]:
+        for patch in [{'RESUME_KEY':'other'},{'GITHUB_API_BASE':'explicit override'},{'ALIPAY_NOTIFY_URL':'changed'},{'PLAN_ENABLED':'false'},{'EMBEDDING_API_KEY':'nonempty-override'},{'UNKNOWN':'value'}]:
             with self.subTest(patch=list(patch)),self.assertRaises(ValueError):g.validate_live(self.plan,{**self.live,**patch},self.env)
         with self.assertRaises(ValueError):g.validate_live(self.plan,{k:v for k,v in self.live.items() if k!='RESUME_KEY'},self.env)
 if __name__=='__main__':unittest.main()

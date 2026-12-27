@@ -68,9 +68,9 @@ node scripts/resume-smoke.cjs
 
 ## 配置预算与回退
 
-- 生产实际只读观测：旧51变量 raw UTF8 4120、compact JSON4427。十项现在逐值等于版本化非秘密默认：GITHUB_API_BASE、GITHUB_RAW_BASE、OSS_BUCKET、OSS_REGION、INVEST_DB_NAME、POS_ALERT_ISSUE、POS_REVIEW_ISSUE、MEMBERSHIP_FREE、HEALTH_DB_NAME、ALIPAY_RETURN_URL。模拟仅移这十项、新增44字符占位 key：raw3790、JSON4043。这是实际 map 合计，不是尚未提交的配置成功回执；仅53字节 JSON裕量。所有灰度开关、NODE_ENV、支付回调 ALIPAY_NOTIFY_URL、动态runner/模型凭据均原样。
+- 生产实际只读观测：控制台仅显示51个非空变量 raw UTF8 4120、compact JSON4427；SDK LATEST/default 实测完整63项 raw4343、compact JSON4722，另外12项逐一确证存在且值严格等于空字符串。十项现在逐值等于版本化非秘密默认：GITHUB_API_BASE、GITHUB_RAW_BASE、OSS_BUCKET、OSS_REGION、INVEST_DB_NAME、POS_ALERT_ISSUE、POS_REVIEW_ISSUE、MEMBERSHIP_FREE、HEALTH_DB_NAME、ALIPAY_RETURN_URL。另外严格删除已核空/缺失等价的12项，模拟移22项、新增44字符占位 key：42项 raw3790、JSON4043。这是实际 map 合计，不是尚未提交的配置成功回执；仅53字节 JSON裕量。所有灰度开关、NODE_ENV、支付回调 ALIPAY_NOTIFY_URL、动态runner/模型凭据均原样。
 - `mainCompatDefaults` 只由主Web server 入口在导入业务模块前调用，补正确公开仓默认，不覆盖显式值。其他九项已有相同缺省或运行未读取。独立兼容代码先保旧环境不动，完成实际测试及代码包回退验收。平台旧map已大于公开4KB，不能假定可以重新写入；先确保新环境下兼容代码和回退出包正确。原始不可变版本2不是现在XHS后的回退目标。
-- `scripts/resume-main-env.cjs` 仅在未来正常主FC部署的同一步运行，要求 CI 已安全配置独立 key；其对所有主Web模板键保守解析并计算 raw/compact JSON，不输出原值、不生成落盘密钥；只有十项的对应值恰为缺省才省略，非默认明确保留，超过任一4KB预算直接停止。实测63模板键覆盖线上51，额外12键当时均缺失；逐一核所有现有代码消费者，空字符串/缺失行为相同，只有这些键解析值恰为空且live本来缺失才省略，任何非空配置或显式存在均不无声省略。普通workflow所有辅助FC部署前先只读核实际main配置、同root/付款回调/灰度、未知键和省略值、当前生成地址/令牌的容量；最后main更新前再次精确检查实际生成值。若辅助函数产生较长新值而最终超限，main部署拒绝，普通既有辅助步骤可能已经发生；本次上线不走该普通workflow。其他FC模板和代码-only workflow不改。
+- `scripts/resume-main-env.cjs` 仅在未来正常主FC部署的同一步运行，要求 CI 已安全配置独立 key；其对所有主Web模板键保守解析并计算 raw/compact JSON，不输出原值、不生成落盘密钥；只有十项的对应值恰为缺省才省略，非默认明确保留，超过任一4KB预算直接停止。实测63模板键与线上SDK63项一致，控制台隐藏的12键逐一证实为显式空；逐一核所有现有代码消费者，空字符串/缺失行为相同，只有这些键解析值恰为空且live缺失或严格为空才省略，任何非空配置均不无声省略。普通workflow所有辅助FC部署前先只读核实际main配置、同root/付款回调/灰度、未知键和省略值、当前生成地址/令牌的容量；最后main更新前再次精确检查实际生成值。若辅助函数产生较长新值而最终超限，main部署拒绝，普通既有辅助步骤可能已经发生；本次上线不走该普通workflow。其他FC模板和代码-only workflow不改。
 - 生产顺序：独立兼容包 code-only + 真实guest/XHS/原功能smoke + 保留精确当前XHS和兼容包，之后根独占窗口重新核完整环境、模板等价、专用key安全注入到既有部署secret和FC，变更一次且读回；仅批准的真实部署方式。实际 key/真实 DB TLS、身份、日志、合成报告免费/会员同一 ID、重试与删、匿名访问拒绝、预算均需验收，不能用CI替代。无生产写前，允许回退到兼容旧API、保留新环境和原表；有真实报告后优先同根密钥的只读版本，绝不回写超限旧map/执行DOWN。不能以配置恢复成功或不含新功能旧代码作为报告可用性保证。
 
 原独立入口和旧离线计划是未选中的历史测试/设计，不是当前部署入口，不应作为新的发布批准或密钥配置路径。旧运行时 OSS provider 已从主路径及候选移除，不申请或绑定角色、不删除已有桶。

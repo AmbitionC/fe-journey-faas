@@ -31,7 +31,7 @@ def validate_live(plan, live, env, before=False):
     check(all(live.get(k)==v for k,v in PROTECTED.items()))
     for k in omitted:
         if k in DEFAULTS: check(k not in live or live[k]==DEFAULTS[k])
-        else: check(k not in live) # preserve explicitly present empty values as well as nonempty overrides
+        else: check(k not in live or live[k]=='') # exact 12 proven empty/absence-equivalent; retain every nonempty override
     for k in DEFAULTS:
         if k not in omitted and k in live and live[k]!=DEFAULTS[k]:
             check(k in ('HEALTH_DB_NAME','ALIPAY_RETURN_URL') and live[k]==env.get(k))
