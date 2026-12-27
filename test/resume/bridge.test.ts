@@ -54,21 +54,21 @@ function first(initial: Record<string, string>) {
   return env;
 }
 
-describe('shared Web compatibility bridge', () => {
-  it('restores exactly the 16 fixed Web values before the first import', () => {
+describe('shared Web private OSS does not inject compatibility defaults', () => {
+  it('preserves absent site configuration and explicit production values before the first import', () => {
     const keep = {
       NODE_ENV: 'production',
       MEMBERSHIP_FREE_FORCE: 'false',
       OTHER: 'untouched',
     };
-    assert.deepEqual(first(keep), { ...keep, ...fixed });
+    assert.deepEqual(first(keep), keep);
     assert.deepEqual(first({ ...keep, ...fixed }), { ...keep, ...fixed });
   });
   it('preserves overrides and explicit empty strings, including mixed partial removal', () => {
     for (const value of ['override', '', 'false', '0']) {
       for (const name of names) {
         const e = { NODE_ENV: 'production', [name]: value };
-        assert.deepEqual(first(e), { ...fixed, ...e });
+        assert.deepEqual(first(e), e);
       }
     }
   });

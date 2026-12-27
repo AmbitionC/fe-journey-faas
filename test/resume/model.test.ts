@@ -553,6 +553,17 @@ describe('resume runtime credential isolation', () => {
 });
 
 describe('resume private DeepSeek transport', () => {
+  it('accepts the current official Flash dated response without changing the canonical request alias', async () => {
+    const client = deepSeek('fake', async (_, options) => {
+      assert.equal(JSON.parse(String(options.body)).model, 'deepseek-flash');
+      return new Response(
+        JSON.stringify({ ...envelope(), model: 'deepseek-v4.1-flash-1214' })
+      );
+    });
+    const result = await client(input, units, new AbortController().signal);
+    assert.equal(result.meta.model, 'deepseek-v4.1-flash-1214');
+  });
+
   it('uses the first eligible project lead as the only rating reference on the wire', async () => {
     const ask = async (candidate: unknown) => {
       const client = deepSeek(

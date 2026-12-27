@@ -7,32 +7,6 @@
  *   框架内做不了流式，故此路单独直写）。
  * - /mcp/* 同样绕过框架：对外 MCP 数据服务（API Key 鉴权，见 src/mcp/http.ts）。
  */
-// Web only. Match the fixed s.yaml production values before imports cache
-// configuration. Keep every explicit override, including an empty string.
-if (process.env.NODE_ENV === 'production') {
-  const defaults = {
-    COACH_AGENTIC_ENABLED: 'true',
-    COHORT_ENABLED: 'true',
-    EMBEDDING_ENABLED: 'true',
-    ENTITLEMENT_ENABLED: 'true',
-    GITHUB_API_BASE: 'https://api.github.com/repos/AmbitionC/front-end-journey-resource',
-    GITHUB_RAW_BASE: 'https://raw.githubusercontent.com/AmbitionC/front-end-journey-resource/master',
-    INVEST_DB_NAME: 'invest',
-    MEMBERSHIP_FREE: 'true',
-    MISSION_ENABLED: 'true',
-    OSS_BUCKET: 'font-end-journey-resources',
-    OSS_REGION: 'oss-cn-hangzhou',
-    PLAN_AI_ENABLED: 'true',
-    PLAN_ENABLED: 'true',
-    POS_ALERT_ISSUE: '285',
-    POS_REVIEW_ISSUE: '286',
-    REVIEW_ENABLED: 'true',
-  };
-  for (const [name, value] of Object.entries(defaults)) {
-    if (process.env[name] === undefined) process.env[name] = value;
-  }
-}
-
 const http = require('http');
 const { join } = require('path');
 // 辅助调用判定（与 src/function/ai.ts 共用；编译产物在 dist/common）
