@@ -1,60 +1,48 @@
-import type { DataSource } from 'typeorm';
+import { DataSource } from 'typeorm';
+import type { IncomingMessage } from 'http';
 import { UserEntity } from '../../entity/user';
 import type { EntitlementService } from '../entitlement';
-import { membershipReader, SessionStore } from './auth';
+import { membershipReader, requireOwner, SessionStore } from './auth';
 import { deepSeek } from './client';
 import type { Runtime } from './http';
 import { check, ResumeError } from './input';
-import { createResumePool } from './runtime';
 import { DEFAULT_LIMITS, ReportStore } from './store';
 import { ReportVault } from './vault';
 
-// Explicitly opt in on the shared Web entry only. Never pass the process
-// environment to the standalone factory or fall back to its credentials.
-export function prepareShared(env: NodeJS.ProcessEnv) {
+// Exactly one new independent root key. Existing Web FC is the trusted app boundary.
+// Keep paid creation bounded and release-controlled; a read-only revision preserves history/deletion.
+export const INITIAL_DAILY_ATTEMPTS = 20;
+export const WRITES_ENABLED = true;
+export function prepareShared(env: NodeJS.ProcessEnv, writes = WRITES_ENABLED) {
   try {
-    const policy = env.RSM_POLICY;
-    const write = /^write:([1-9]\d{0,3})$/.exec(policy || '');
-    const dailyAttempts = write ? Number(write[1]) : 0;
+    const names = [env.FC_FUNCTION_NAME, env.FC_FUNC_NAME].filter(Boolean);
     check(
-      env.NODE_ENV === 'production' &&
-        (policy === 'read' || (dailyAttempts > 0 && dailyAttempts <= 5000)) &&
-        !Object.keys(env).some(k => k.startsWith('RESUME_')),
+      env.NODE_ENV === 'production' && names.length > 0 &&
+      names.every(n => n === 'fe-journey-main') && !env.DEBUG && !env.NODE_DEBUG &&
+      env.RESUME_KEY && !Object.keys(env).some(k => k !== 'RESUME_KEY' && /^(RESUME_|RSM_)/.test(k)),
       'PAUSED'
     );
-    const { RSM_USER: user, RSM_PASS: pass, RSM_KEY: key } = env;
-    check(
-      user &&
-        env.DB_USER &&
-        user.toLowerCase() !== env.DB_USER.toLowerCase() &&
-        pass?.trim() &&
-        key,
-      'PAUSED'
-    );
-    const model = write ? env.RSM_MODEL_KEY : null;
-    check(!write || (model && /^[!-~]+$/.test(model)), 'PAUSED');
-    // Compare in-process only. Never return, log or use any site secret.
-    const values = model ? [pass, key, model] : [pass, key];
-    check(
-      new Set(values).size === values.length &&
-        ![env.DB_PASS, env.REDIS_PASS, env.LLM_API_KEY].some(
-          v => v && values.includes(v)
-        ),
-      'PAUSED'
-    );
+    const key = env.RESUME_KEY;
+    check(!Object.entries(env).some(([k, v]) => k !== 'RESUME_KEY' && v === key), 'PAUSED');
     const vault = new ReportVault(key);
-    const report = createResumePool({
-      RESUME_DB_SCHEMA: 'fe-journey',
-      RESUME_DB_HOST: env.DB_HOST,
-      RESUME_DB_USER: user,
-      RESUME_DB_PASS: pass,
+    const { DB_HOST: host, DB_USER: username, DB_PASS: password } = env;
+    check(host && host.length <= 253 && /^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(host) &&
+      username?.trim() && password?.trim(), 'PAUSED');
+    const model = writes && (env.LLM_PROVIDER || 'deepseek') === 'deepseek' &&
+      env.LLM_API_KEY && /^sk-[A-Za-z0-9_-]{16,253}$/.test(env.LLM_API_KEY)
+      ? env.LLM_API_KEY : null;
+    // A dedicated no-log pool, not new infrastructure or credentials. Do not reuse
+    // the main TypeORM logger, mutate its settings or invoke schema migrations.
+    const report = new DataSource({
+      type: 'mysql', connectorPackage: 'mysql2', host, username, password,
+      database: 'fe-journey', charset: 'utf8mb4', logging: false,
+      synchronize: false, migrationsRun: false, dropSchema: false, entities: [],
+      ssl: { rejectUnauthorized: true, verifyIdentity: true, minVersion: 'TLSv1.2' },
+      connectTimeout: 3000,
+      extra: { connectionLimit: 3, queueLimit: 10, enableKeepAlive: true },
     });
-    return {
-      report,
-      vault,
-      analyze: model ? deepSeek(model) : null,
-      limits: { ...DEFAULT_LIMITS, dailyAttempts },
-    };
+    return { report, vault, analyze: model ? deepSeek(model) : null,
+      limits: { ...DEFAULT_LIMITS, dailyAttempts: model ? INITIAL_DAILY_ATTEMPTS : 0 } };
   } catch {
     throw new ResumeError('PAUSED');
   }
@@ -116,7 +104,7 @@ export function createSharedResume(
   sessions: SessionStore,
   entitlement: EntitlementService
 ) {
-  const policy = env.RSM_POLICY;
+  const initialKey = env.RESUME_KEY;
   let ready: Promise<Runtime> | undefined;
   async function open(): Promise<Runtime> {
     const p = prepareShared(env);
@@ -135,8 +123,9 @@ export function createSharedResume(
       throw new ResumeError('UNAVAILABLE');
     }
   }
-  return async () => {
-    check(env.RSM_POLICY === policy, 'PAUSED');
+  return async (req?: Pick<IncomingMessage, 'headers'>) => {
+    check(initialKey && env.RESUME_KEY === initialKey && sessions && entitlement, 'PAUSED');
+    if (req) await requireOwner(req.headers, sessions);
     if (!ready)
       ready = open().catch(error => {
         ready = undefined;

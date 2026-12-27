@@ -32,11 +32,11 @@ const rejected = (e: any) => e?.code === 'UNAVAILABLE';
 describe('isolated resume release contract', () => {
   it('keeps both sets of credentials out of the shared Web deployment template', () => {
     for (const file of ['.github/workflows/deploy.yml', 's.yaml'])
-      assert(!/RESUME_|RSM_/.test(readFileSync(file, 'utf8')));
+      assert(!/RESUME_(?:DB|MEMBER_DB|SESSION|REPORT_KEY|DEEPSEEK_API_KEY)|RSM_/.test(readFileSync(file, 'utf8')));
     const entry = readFileSync('server.js', 'utf8');
     assert(
       entry.includes(
-        'createPrivateSharedResume(process.env, redisService, entitlementService)'
+        'createSharedResume(process.env, redisService, entitlementService)'
       )
     );
     assert(!entry.includes('resumeRuntime(process.env'));

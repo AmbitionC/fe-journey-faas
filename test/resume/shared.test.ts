@@ -10,126 +10,39 @@ import { fcFixture } from './fcFixture';
 
 const secret = () => randomBytes(32).toString('base64');
 const example = () => ({
-  NODE_ENV: 'production',
-  DB_HOST: 'fixture.invalid',
-  DB_USER: 'site_app',
-  DB_PASS: secret(),
-  LLM_API_KEY: secret(),
-  REDIS_PASS: secret(),
-  RSM_USER: 'rsm_app',
-  RSM_PASS: secret(),
-  RSM_POLICY: 'write:20',
-  RSM_KEY: secret(),
-  RSM_MODEL_KEY: secret(),
+  NODE_ENV: 'production', FC_FUNCTION_NAME: 'fe-journey-main',
+  DB_HOST: 'fixture.invalid', DB_USER: 'site_app', DB_PASS: secret(),
+  LLM_PROVIDER: 'deepseek', LLM_API_KEY: 'sk-' + randomBytes(24).toString('hex'),
+  REDIS_PASS: secret(), RESUME_KEY: secret(),
 });
 describe('shared Web resume activation', () => {
-  it('requires production and an explicit policy, never activating from standalone variables', async () => {
-    for (const policy of [
-      undefined,
-      '',
-      'off',
-      'write',
-      'write:0',
-      'write:20.0',
-      'write:01',
-      'write:5001',
-      'write:2\n',
-      'READ',
-    ]) {
-      let keyTouched = false;
-      const env = {
-        NODE_ENV: 'production',
-        RESUME_MODE: 'write',
-        RSM_POLICY: policy,
-        get RSM_KEY(): string {
-          keyTouched = true;
-          throw Error('read a key before policy');
-        },
-      };
-      assert.throws(() => prepareShared(env), /PAUSED/);
-      assert.equal(keyTouched, false);
-      assert.throws(
-        () => prepareShared({ ...example(), RSM_POLICY: policy }),
-        /PAUSED/
-      );
-    }
-    for (const patch of [
-      { NODE_ENV: 'local' },
-      { RESUME_MODE: 'read' },
-      { RESUME_REPORT_KEY: secret() },
-    ])
-      assert.throws(() => prepareShared({ ...example(), ...patch }), /PAUSED/);
-  });
-  it('rejects missing, invalid and overlapping credentials without a shared login or provider fallback', () => {
+  it('fails closed on absent/invalid/overlapping root key, old config and other functions', () => {
     const env = example();
-    for (const key of [
-      'DB_HOST',
-      'DB_USER',
-      'RSM_USER',
-      'RSM_PASS',
-      'RSM_KEY',
-      'RSM_MODEL_KEY',
-    ])
-      assert.throws(
-        () => prepareShared({ ...env, [key]: undefined }),
-        /PAUSED/
-      );
     for (const patch of [
-      { RSM_USER: env.DB_USER.toUpperCase() },
-      { RSM_USER: 'root' },
-      { RSM_USER: ' ' },
-      { RSM_KEY: 'invalid' },
-      { RSM_MODEL_KEY: ' ' },
-      { RSM_PASS: env.DB_PASS },
-      { RSM_MODEL_KEY: env.LLM_API_KEY },
-      { RSM_KEY: env.RSM_PASS },
-      { RSM_MODEL_KEY: env.RSM_KEY },
-      { RSM_KEY: env.REDIS_PASS },
-    ])
-      assert.throws(() => prepareShared({ ...env, ...patch }), /PAUSED/);
+      { RESUME_KEY: undefined }, { RESUME_KEY: '' }, { RESUME_KEY: 'invalid' },
+      { RESUME_KEY: env.DB_PASS }, { RESUME_KEY: env.REDIS_PASS },
+      { OSS_ACCESS_KEY_SECRET: env.RESUME_KEY }, { RSM_POLICY: 'write:20' },
+      { RESUME_MODE: 'write' }, { FC_FUNCTION_NAME: 'other' },
+      { FC_FUNCTION_NAME: undefined }, { FC_FUNC_NAME: 'other' },
+      { NODE_ENV: 'local' }, { DEBUG: '*' }, { DB_HOST: undefined },
+      { DB_PASS: undefined }, { DB_USER: undefined },
+    ]) assert.throws(() => prepareShared({ ...env, ...patch }), /PAUSED/);
   });
-  it('retains verified MySQL TLS, scopes only two-table storage and bounds paid attempts', () => {
-    for (const n of [1, 20, 5000]) {
-      const e = { ...example(), RSM_POLICY: 'write:' + n };
-      const p = prepareShared(e),
-        o = p.report.options;
-      assert(o.type === 'mysql');
-      assert(
-        !p.report.isInitialized &&
-          o.host === e.DB_HOST &&
-          o.database === 'fe-journey'
-      );
-      assert(
-        o.username === e.RSM_USER &&
-          o.password === e.RSM_PASS &&
-          !o.logging &&
-          !o.synchronize &&
-          !o.migrationsRun
-      );
-      const ssl = o.ssl as {
-        verifyIdentity: boolean;
-        rejectUnauthorized: boolean;
-        minVersion: string;
-      };
-      assert(
-        ssl.verifyIdentity &&
-          ssl.rejectUnauthorized &&
-          ssl.minVersion === 'TLSv1.2'
-      );
-      assert.deepEqual(o.entities, []);
-      assert.equal(p.limits.dailyAttempts, n);
-      assert.equal(typeof p.analyze, 'function');
-    }
+  it('reuses existing DB and provider without logging, separate root, bounded writes; read-only preserves private history', () => {
     const e = example();
-    e.RSM_POLICY = 'read';
-    Object.defineProperty(e, 'RSM_MODEL_KEY', {
-      get() {
-        throw Error('read model key in read mode');
-      },
-    });
-    const p = prepareShared(e);
-    assert.equal(p.analyze, null);
-    assert.equal(p.limits.dailyAttempts, 0);
+    const p = prepareShared(e), o = p.report.options;
+    assert(o.type === 'mysql');
+    assert(!p.report.isInitialized && o.host === e.DB_HOST && o.database === 'fe-journey');
+    assert(o.username === e.DB_USER && o.password === e.DB_PASS && !o.logging && !o.synchronize && !o.migrationsRun);
+    const ssl = o.ssl as { verifyIdentity: boolean; rejectUnauthorized: boolean; minVersion: string; };
+    assert(ssl.verifyIdentity && ssl.rejectUnauthorized && ssl.minVersion === 'TLSv1.2');
+    assert.deepEqual(o.entities, []);
+    assert.equal(p.limits.dailyAttempts, 20);
+    assert.equal(typeof p.analyze, 'function');
+    for (const read of [prepareShared(e, false), prepareShared({...e,LLM_PROVIDER:'openai'}), prepareShared({...e,LLM_API_KEY:undefined})]) {
+      assert.equal(read.analyze, null); assert.equal(read.limits.dailyAttempts,0);
+      assert.equal(read.vault.owner('synthetic-owner'), p.vault.owner('synthetic-owner'));
+    }
   });
   it('leaves the shared FC paused without settings, before any database or app service is touched', async () => {
     const events: string[] = [];

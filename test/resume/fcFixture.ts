@@ -35,12 +35,13 @@ export function fcFixture(
         }),
       },
       path: { join },
+      './main-compat-defaults.cjs': require('../../main-compat-defaults.cjs'),
       '@midwayjs/fc-starter': { BootstrapStarter },
       './dist/common/clientIp': require('../../src/common/clientIp'),
       './dist/service/resume/http': { handleResume },
-      './dist/service/resume/privateConfig': runtime
-        ? { createPrivateSharedResume: () => runtime }
-        : require('../../src/service/resume/privateConfig'),
+      './dist/service/resume/shared': runtime
+        ? { createSharedResume: () => runtime }
+        : require('../../src/service/resume/shared'),
     };
     const capture = (...args: unknown[]) =>
       events.push(args.map(String).join(' '));
