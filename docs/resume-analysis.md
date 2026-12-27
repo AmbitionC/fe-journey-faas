@@ -66,8 +66,8 @@ node scripts/resume-smoke.cjs
 
 | 独立配置对象 | 严格合同 |
 | --- | --- |
-| `resume-config/v1/material.json` | schemaVersion=1，user/password/key 三个字段，专用报告账号仅对既有两张表的 SELECT/INSERT/UPDATE/DELETE，根密钥为独立32字节Base64。通过用户批准的受控渠道注入，不记录、提交或打印。此版本不可覆盖；保留安全备份，密钥漂移拒绝访问，不能直接轮换丢旧报告。 |
-| `resume-config/active.json` | schemaVersion=1、mode=read（仅本人查询/删除/到期清理）或 mode=write, dailyAttempts=1..5000, 独立modelKey。write 的文件包含敏感凭据，read 不携带模型key。其他值（含paused、对象缺失或任何错误）拒绝进入。每请求重读策略，不复用上次写许可。每对象最多4096字节、UTF8、字段严格、AES256回执必需。 |
+| `resume-config/v1/material.json` | schemaVersion=1，user/password/key 三个字段，专用报告账号仅对既有两张表的 SELECT/INSERT/UPDATE/DELETE，根密钥为独立32字节Base64。通过用户批准的受控渠道注入，不记录、提交或打印。此版本不可覆盖；保留安全备份。发布构建中固定对完整原始材料字节（含随机独立256位根密钥）的 SHA-256 承诺值，当前代码为 null（默认关闭），不得信任首次获取的材料、active 文件或环境变量提供的承诺。任何热/冷实例原始材料不匹配拒绝访问，不能直接轮换丢旧报告。不要输出材料、逐字段摘要或承诺的生成日志。固定承诺的正式变更、密钥安全恢复和材料字节核验需独立受控发布验收。 |
+| `resume-config/active.json` | schemaVersion=1、mode=read（仅本人查询/删除/到期清理）或 mode=write, dailyAttempts=1..5000, 独立modelKey（保守限制 DeepSeek sk- 前缀和 ASCII token 字符，固定官方 HTTPS API；绝不复用任一当前主站/FC环境凭据）。write 的文件包含敏感凭据，read 不携带模型key。其他值（含paused、对象缺失或任何错误）拒绝进入。每请求重读策略，不复用上次写许可。每对象最多4096字节、UTF8、字段严格、AES256回执必需。 |
 
 函数角色仅 `oss:GetObject` 到这两个精确对象，不允许List、Put、Delete或暂存前缀。绑定角色与STS注入需独立安全授权和真实运行身份验收。新桶已验证部署身份合成对象隐私和精确清理，但不等于运行角色已绑定或能读配置。共享主函数代码可在配置缺失时安全处于PAUSED。
 

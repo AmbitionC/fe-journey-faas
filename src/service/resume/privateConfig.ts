@@ -13,6 +13,11 @@ const BUCKET = 'aj-fc-private-hz-7d9c42';
 const ENDPOINT = 'https://oss-cn-hangzhou-internal.aliyuncs.com';
 const HOST = BUCKET + '.oss-cn-hangzhou-internal.aliyuncs.com';
 const MAX_BYTES = 4096;
+// A separately reviewed release must replace null with the SHA-256 of the
+// exact approved material bytes (containing a random 256-bit root key).
+// Never source this anchor from active/material OSS, request data or env.
+// This disabled candidate must not silently become a first-read trust anchor.
+const RELEASE_MATERIAL_COMMITMENT: string | null = null;
 export const ACTIVE_OBJECT = 'resume-config/active.json';
 export const MATERIAL_OBJECT = 'resume-config/v1/material.json';
 type PrivateKey = typeof ACTIVE_OBJECT | typeof MATERIAL_OBJECT;
@@ -163,7 +168,7 @@ function policy(raw: Buffer) {
       v.dailyAttempts >= 1 &&
       v.dailyAttempts <= 5000 &&
       typeof v.modelKey === 'string' &&
-      /^[!-~]{16,256}$/.test(v.modelKey),
+      /^sk-[A-Za-z0-9_-]{16,253}$/.test(v.modelKey),
     'PAUSED'
   );
   return { attempts: v.dailyAttempts as number, model: v.modelKey as string };
@@ -186,7 +191,8 @@ export function createPrivateSharedResume(
   sessions: SessionStore,
   entitlement: EntitlementService,
   read?: Reader,
-  openReport: (p: Prepared) => Promise<Opened> = open
+  openReport: (p: Prepared) => Promise<Opened> = open,
+  expectedCommitment: string | null = RELEASE_MATERIAL_COMMITMENT
 ) {
   let ready: { digest: string; value: Promise<Opened> } | undefined;
   const get = read || (key => readPrivateObject(key, client(env)));
@@ -209,35 +215,35 @@ export function createPrivateSharedResume(
       );
     }
     try {
+      check(
+        expectedCommitment && /^[a-f0-9]{64}$/.test(expectedCommitment),
+        'PAUSED'
+      );
       // Always re-read policy; no cached write permission after a failure.
       const p = policy(await get(ACTIVE_OBJECT));
       const raw = await get(MATERIAL_OBJECT);
+      const digest = createHash('sha256').update(raw).digest('hex');
+      check(digest === expectedCommitment, 'PAUSED');
       const m = exact(raw, ['schemaVersion', 'user', 'password', 'key']);
+      // Compare in memory only against all current site environment values,
+      // including old OSS AK, all injected STS fields and any future site key.
+      // Never serialize, return or log those values.
+      const reserved = new Set(Object.values(env).filter(Boolean));
       check(
         typeof m.user === 'string' &&
           typeof m.password === 'string' &&
           m.password.length >= 8 &&
           m.password.length <= 128 &&
           typeof m.key === 'string' &&
-          ![
-            env.OSS_ACCESS_KEY_SECRET,
-            env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
-          ].some(v => v && (m.password === v || m.key === v)),
+          !reserved.has(m.password) &&
+          !reserved.has(m.key),
         'PAUSED'
       );
       if (p.model)
         check(
-          ![
-            m.password,
-            m.key,
-            env.DB_PASS,
-            env.REDIS_PASS,
-            env.LLM_API_KEY,
-            env.OSS_ACCESS_KEY_SECRET,
-          ].includes(p.model),
+          p.model !== m.password && p.model !== m.key && !reserved.has(p.model),
           'PAUSED'
         );
-      const digest = createHash('sha256').update(raw).digest('hex');
       if (ready) check(ready.digest === digest, 'PAUSED');
       else {
         const candidate = prepareShared({

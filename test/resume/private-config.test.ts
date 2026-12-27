@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { strict as assert } from 'assert';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { readFileSync } from 'fs';
 import { Readable } from 'stream';
 import * as OSS from 'ali-oss';
@@ -33,9 +33,11 @@ const write = () => ({
   schemaVersion: 1,
   mode: 'write',
   dailyAttempts: 20,
-  modelKey: secret(),
+  modelKey: 'sk-' + randomBytes(32).toString('hex'),
 });
 const read = { schemaVersion: 1, mode: 'read' };
+const commitment = (m: unknown) =>
+  createHash('sha256').update(bytes(m)).digest('hex');
 describe('private shared config contract', () => {
   it('binds only the existing fixed private bucket and FC STS, never static OSS credentials', () => {
     assert.throws(
@@ -124,15 +126,17 @@ describe('private shared config contract', () => {
       },
       expire: async () => true,
     };
+    const m = material();
     const load = createPrivateSharedResume(
       env(),
       sessions,
       {} as any,
       async k => {
         reads++;
-        return bytes(k === ACTIVE_OBJECT ? read : material());
+        return bytes(k === ACTIVE_OBJECT ? read : m);
       },
-      async p => ({ vault: p.vault, report: p.report } as any)
+      async p => ({ vault: p.vault, report: p.report } as any),
+      commitment(m)
     );
     await assert.rejects(
       () => load({ headers: {}, method: 'GET' } as any),
@@ -168,7 +172,8 @@ describe('private shared config contract', () => {
       async p => {
         opens++;
         return { vault: p.vault, report: p.report } as any;
-      }
+      },
+      commitment(m)
     );
     const first = await load();
     assert.equal(typeof first.analyze, 'function');
@@ -200,7 +205,8 @@ describe('private shared config contract', () => {
       async p => {
         opens++;
         return { vault: p.vault, report: p.report } as any;
-      }
+      },
+      commitment(m)
     );
     await load();
     m = { ...m, key: secret() };
@@ -216,7 +222,8 @@ describe('private shared config contract', () => {
       async p => {
         opens++;
         return { vault: p.vault, report: p.report } as any;
-      }
+      },
+      commitment(m)
     );
     await assert.rejects(another, /PAUSED/);
     for (const x of [
@@ -230,6 +237,111 @@ describe('private shared config contract', () => {
       await assert.rejects(another, /PAUSED/);
     }
     assert.equal(opens, 1);
+  });
+  it('pins the same high-entropy raw material commitment across independent cold instances, default disabled', async () => {
+    const m = material();
+    const e = env();
+    let current = m,
+      active: any = read,
+      calls = 0,
+      opens = 0;
+    const get = async (k: string) => {
+      calls++;
+      return bytes(k === ACTIVE_OBJECT ? active : current);
+    };
+    const open = async (p: any) => {
+      opens++;
+      return { report: p.report, vault: p.vault };
+    };
+    const make = () =>
+      createPrivateSharedResume(
+        e,
+        {} as any,
+        {} as any,
+        get as any,
+        open,
+        commitment(m)
+      );
+    const off = createPrivateSharedResume(
+      e,
+      {} as any,
+      {} as any,
+      get as any,
+      open
+    );
+    await assert.rejects(off, /PAUSED/);
+    assert.equal(calls, 0);
+    const a = make(),
+      b = make();
+    await a();
+    current = { ...m, key: secret() };
+    await assert.rejects(a, /PAUSED/);
+    await assert.rejects(b, /PAUSED/);
+    assert.equal(opens, 1);
+    current = m;
+    await b();
+    assert.equal(opens, 2);
+    active = { ...read, materialCommitment: commitment(current) };
+    await assert.rejects(make(), /PAUSED/);
+  });
+  it('rejects each existing role/site credential even if it has a valid model-key format', async () => {
+    const keys = [
+      'ALIBABA_CLOUD_ACCESS_KEY_ID',
+      'ALIBABA_CLOUD_ACCESS_KEY_SECRET',
+      'ALIBABA_CLOUD_SECURITY_TOKEN',
+      'OSS_ACCESS_KEY_ID',
+      'OSS_ACCESS_KEY_SECRET',
+      'DB_PASS',
+      'REDIS_PASS',
+      'LLM_API_KEY',
+      'SYNC_SECRET',
+      'HEALTH_CHAT_API_KEY',
+    ];
+    const e = env() as NodeJS.ProcessEnv;
+    let m = material(),
+      active: any = read,
+      opens = 0;
+    const get = async (k: string) => bytes(k === ACTIVE_OBJECT ? active : m);
+    const open = async (p: any) => {
+      opens++;
+      return { report: p.report, vault: p.vault };
+    };
+    for (const k of keys) {
+      const reused = 'sk-' + randomBytes(32).toString('hex');
+      e[k] = reused;
+      const make = () =>
+        createPrivateSharedResume(
+          e,
+          {} as any,
+          {} as any,
+          get as any,
+          open,
+          commitment(m)
+        );
+      active = { ...write(), modelKey: reused };
+      await assert.rejects(make(), /PAUSED/);
+      active = read;
+      m = { ...material(), password: reused };
+      await assert.rejects(make(), /PAUSED/);
+      const reusedKey = secret();
+      e[k] = reusedKey;
+      m = { ...material(), key: reusedKey };
+      await assert.rejects(make(), /PAUSED/);
+      m = material();
+    }
+    active = { ...write(), modelKey: 'not-a-deep-seek-key-fixture' };
+    await assert.rejects(
+      createPrivateSharedResume(
+        e,
+        {} as any,
+        {} as any,
+        get as any,
+        open,
+        commitment(m)
+      ),
+      /PAUSED/
+    );
+    assert.equal(opens, 0);
   });
   it('enforces exact allowed key, TLS role options, response SSE and bounded bytes', async () => {
     const chunks = async function* () {
