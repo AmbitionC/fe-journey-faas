@@ -8,7 +8,7 @@ import { handleResume, Runtime } from '../../src/service/resume/http';
 // replace its production datasource factory with the isolated fixture. No
 // global require patches, real credentials, deployment or production sockets.
 export function fcFixture(
-  runtime: () => Promise<Runtime>,
+  runtime: (() => Promise<Runtime>) | undefined,
   events: string[]
 ): Promise<Server> {
   return new Promise((resolve, reject) => {
@@ -38,7 +38,9 @@ export function fcFixture(
       '@midwayjs/fc-starter': { BootstrapStarter },
       './dist/common/clientIp': require('../../src/common/clientIp'),
       './dist/service/resume/http': { handleResume },
-      './dist/service/resume/runtime': { resumeRuntime: runtime },
+      './dist/service/resume/shared': runtime
+        ? { createSharedResume: () => runtime }
+        : require('../../src/service/resume/shared'),
     };
     const capture = (...args: unknown[]) =>
       events.push(args.map(String).join(' '));

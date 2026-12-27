@@ -16,8 +16,9 @@ describe('offline Web-only ZIP plan (no credentials or cloud client)', () => {
       functionName: 'fe-journey-main',
       traffic: 'LATEST',
       base: '4cd32323735679d36cafed1daef8b1251b7997e4',
-      release: 'a'.repeat(40),
-      ciHead: 'a'.repeat(40),
+      legacyEnvironmentIntact: true,
+      release: 'c0e46562feef0610b8a64c3b5cd04c1c8f6250f5',
+      ciHead: 'c0e46562feef0610b8a64c3b5cd04c1c8f6250f5',
       old: { ...baseline },
       next: zip,
       live: { ...baseline },
@@ -88,6 +89,28 @@ describe('offline Web-only ZIP plan (no credentials or cloud client)', () => {
       { phase: 'smoke-failed', live: { ...x.next, sha256: 'c'.repeat(64) } },
     ])
       assert.deepEqual(load().plan({ ...x, ...patch }), { state: 'HOLD' });
+  });
+  it('never skips the bridge or restores v2 after the Web configuration changes', () => {
+    const x = fixture();
+    const { plan } = load();
+    const other = 'b'.repeat(40);
+    assert.deepEqual(plan({ ...x, release: other, ciHead: other }), {
+      state: 'HOLD',
+    });
+    for (const legacyEnvironmentIntact of [undefined, false]) {
+      assert.deepEqual(plan({ ...x, legacyEnvironmentIntact }), {
+        state: 'HOLD',
+      });
+      assert.deepEqual(
+        plan({
+          ...x,
+          legacyEnvironmentIntact,
+          phase: 'smoke-failed',
+          live: x.next,
+        }),
+        { state: 'HOLD' }
+      );
+    }
   });
   it('never retries an unknown write and only proposes rollback for the measured failed candidate', () => {
     const x = fixture();

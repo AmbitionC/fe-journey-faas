@@ -30,11 +30,15 @@ function fixture(mode = 'write'): NodeJS.ProcessEnv {
 }
 const rejected = (e: any) => e?.code === 'UNAVAILABLE';
 describe('isolated resume release contract', () => {
-  it('never mounts scoped secrets in the shared Web deploy or borrows its services', () => {
+  it('keeps both sets of credentials out of the shared Web deployment template', () => {
     for (const file of ['.github/workflows/deploy.yml', 's.yaml'])
-      assert(!readFileSync(file, 'utf8').includes('RESUME_'));
+      assert(!/RESUME_|RSM_/.test(readFileSync(file, 'utf8')));
     const entry = readFileSync('server.js', 'utf8');
-    assert(!entry.includes('resumeRuntime(redisService'));
+    assert(
+      entry.includes(
+        'createSharedResume(process.env, redisService, entitlementService)'
+      )
+    );
     assert(!entry.includes('resumeRuntime(process.env'));
   });
 
@@ -117,15 +121,18 @@ describe('isolated resume release contract', () => {
   });
 
   it('allows explicitly shared existing report tables with separate scoped identities', () => {
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...fixture(),
       RESUME_DB_SCHEMA: 'fe-journey',
       RESUME_DB_HOST: 'legacy.fixture.invalid',
     };
     const p = prepareResume(env);
-    assert.equal((p.report.options as any).database, 'fe-journey');
-    assert.equal((p.reader.options as any).database, 'fe-journey');
-    assert.equal((p.report.options as any).host, (p.reader.options as any).host);
+    assert(
+      p.report.options.type === 'mysql' && p.reader.options.type === 'mysql'
+    );
+    assert.equal(p.report.options.database, 'fe-journey');
+    assert.equal(p.reader.options.database, 'fe-journey');
+    assert.equal(p.report.options.host, p.reader.options.host);
     assert.notEqual(p.report.options.username, p.reader.options.username);
     assert.notEqual(p.report.options.password, p.reader.options.password);
     p.sessions.disconnect();
@@ -310,7 +317,7 @@ describe('standalone Web listener', () => {
     }
     const { fcFixture } = require('./fcFixture');
     const logs: string[] = [];
-    const main = await fcFixture(resumeRuntime, logs);
+    const main = await fcFixture(undefined, logs);
     try {
       const logged = logs.length;
       const r = await fetch(

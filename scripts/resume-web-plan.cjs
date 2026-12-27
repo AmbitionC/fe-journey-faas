@@ -6,6 +6,9 @@
 const region = 'cn-hangzhou';
 const functionName = 'fe-journey-main';
 const base = '4cd32323735679d36cafed1daef8b1251b7997e4';
+// Qualifier 2 cannot reconstruct removed defaults. Only the initial
+// code-only bridge has this rollback target. Re-pin before later stages.
+const bridge = 'c0e46562feef0610b8a64c3b5cd04c1c8f6250f5';
 const baseline = Object.freeze({
   // Immutable qualifier 2, preflight 51984702310. Re-pin on any drift.
   crc: '4032458804171525261',
@@ -27,9 +30,8 @@ function plan(input) {
     input.functionName !== functionName ||
     input.traffic !== 'LATEST' ||
     input.base !== base ||
-    typeof input.release !== 'string' ||
-    !/^[0-9a-f]{40}$/.test(input.release) ||
-    input.release === base ||
+    input.legacyEnvironmentIntact !== true ||
+    input.release !== bridge ||
     input.ciHead !== input.release ||
     input.rootWindowExclusive !== true ||
     input.defaultDeployBlocked !== true ||

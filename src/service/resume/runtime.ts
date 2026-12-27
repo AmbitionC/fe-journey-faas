@@ -43,8 +43,8 @@ function reportSchema(env: Env) {
   return schema;
 }
 
-// Construct clients without opening sockets. Neither login can fall back to
-// the main application's host, service container or ORM configuration.
+// Build an unconnected client from explicit host and login fields only.
+// The shared entry maps its site host explicitly and supplies a separate login.
 export function createResumePool(env: Env, role: 'DB' | 'MEMBER_DB' = 'DB') {
   return new DataSource({
     type: 'mysql',
@@ -180,8 +180,7 @@ export async function openResume(
   }
 }
 
-// Only the standalone Web entry supplies configuration. The shared entry
-// always stops before reading process.env or opening a connection.
+// Standalone entry only. The main Web function uses createSharedResume.
 export async function resumeRuntime(env?: Env): Promise<Runtime> {
   check(env, 'PAUSED');
   return openResume(prepareResume(env));

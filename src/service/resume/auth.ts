@@ -86,9 +86,19 @@ export async function rateLimit(redis: SessionStore, owner: string) {
 }
 
 /** Use the same entitlement logic and current legacy expiry as ai.ts.
- * The dedicated non-logging datasource keeps phone-based owner IDs out of SQL logs.
+ * Use a non-logging connection or a scoped view for phone-based identifiers.
  */
-export function membershipReader(db: DataSource, config: MembershipConfig) {
+export function membershipReader(
+  db: Pick<DataSource, 'getRepository' | 'query'>,
+  config: MembershipConfig,
+  legacy = async (uid: string) =>
+    (
+      await db.query(
+        'SELECT isMember,memberDate FROM `user` WHERE phoneNumber=? LIMIT 1',
+        [uid]
+      )
+    )[0]
+) {
   const service = new EntitlementService();
   // isMember only needs an existence check. Keep its filters, expiry and
   // fallback logic while avoiding unrelated metadata on this private reader.
@@ -101,10 +111,7 @@ export function membershipReader(db: DataSource, config: MembershipConfig) {
   return async (uid: string) => {
     try {
       if (await service.isMember(uid)) return true;
-      const [user] = await db.query(
-        'SELECT isMember,memberDate FROM `user` WHERE phoneNumber=? LIMIT 1',
-        [uid]
-      );
+      const user = await legacy(uid);
       return hasValidMemberColumn(
         Number(user?.isMember) === 1,
         user?.memberDate
