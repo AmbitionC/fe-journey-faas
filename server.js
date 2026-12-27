@@ -108,10 +108,18 @@ function setCors(req, res) {
   return allowed;
 }
 
-function readBody(req) {
-  return new Promise((resolve) => {
+function readBody(req, limit = Infinity) {
+  return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on('data', (c) => chunks.push(c));
+    let size = 0;
+    req.on('data', (c) => {
+      if (size > limit) return;
+      size += c.length;
+      if (size > limit) {
+        chunks.length = 0;
+        reject(Object.assign(new Error('请求内容过大'), { status: 413 }));
+      } else chunks.push(c);
+    });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', () => resolve(Buffer.concat(chunks)));
   });
@@ -323,6 +331,8 @@ async function handleStream(req, res) {
 // 其余路由走 Midway 框架（缓冲响应）
 async function handleFramework(req, res, url) {
   const corsAllowed = setCors(req, res);
+  const route = url.pathname.toLowerCase();
+  const draftRequest = route.startsWith('/xhs-drafts/');
   if ((req.method || '').toUpperCase() === 'OPTIONS') {
     res.statusCode = corsAllowed ? 204 : 403;
     return res.end();
@@ -331,7 +341,11 @@ async function handleFramework(req, res, url) {
   try {
     const method = (req.method || 'GET').toLowerCase();
     if (['post', 'put', 'delete', 'patch'].includes(method)) {
-      req.body = await readBody(req);
+      // Draft uploads are single base64 images. Bound buffering before framework JSON parsing.
+      const limit = draftRequest
+        ? (route.startsWith('/xhs-drafts/upload') ? 6 * 1024 * 1024 : 128 * 1024)
+        : Infinity;
+      req.body = await readBody(req, limit);
     }
     req.query = Object.fromEntries(url.searchParams);
     req.path = url.pathname;
@@ -354,6 +368,13 @@ async function handleFramework(req, res, url) {
   } catch (err) {
     setCors(req, res);
     if (!res.headersSent) res.statusCode = (err && err.status) || 500;
+    if (draftRequest && !res.headersSent) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      const message = res.statusCode === 413 ? '请求内容过大' : '草稿请求处理失败';
+      return res.end(JSON.stringify({ success: false, message }));
+    }
     res.end((err && err.message) || 'Internal Server Error');
   }
 }
