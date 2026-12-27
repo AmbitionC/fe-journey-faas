@@ -152,7 +152,7 @@ export async function handleResume(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
-  runtime: () => Promise<Runtime>,
+  runtime: (req: IncomingMessage) => Promise<Runtime>,
   localOrigin?: string
 ) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -178,7 +178,7 @@ export async function handleResume(
       return;
     }
     check(!url.search, 'INVALID');
-    const rt = await runtime();
+    const rt = await runtime(req);
     const data: any = await dispatch(rt, req, url.pathname);
     res.statusCode = data?.status === 'running' ? 202 : 200;
     res.end(JSON.stringify({ success: true, data }));

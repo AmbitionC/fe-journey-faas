@@ -36,7 +36,7 @@ describe('isolated resume release contract', () => {
     const entry = readFileSync('server.js', 'utf8');
     assert(
       entry.includes(
-        'createSharedResume(process.env, redisService, entitlementService)'
+        'createPrivateSharedResume(process.env, redisService, entitlementService)'
       )
     );
     assert(!entry.includes('resumeRuntime(process.env'));

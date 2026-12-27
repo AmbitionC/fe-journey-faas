@@ -452,8 +452,8 @@ async function bootstrap() {
       try {
         const { handleResume } = require('./dist/service/resume/http');
         if (!resumeProvider) {
-          const { createSharedResume } = require('./dist/service/resume/shared');
-          resumeProvider = createSharedResume(process.env, redisService, entitlementService);
+          const { createPrivateSharedResume } = require('./dist/service/resume/privateConfig');
+          resumeProvider = createPrivateSharedResume(process.env, redisService, entitlementService);
         }
         return await handleResume(req, res, url, resumeProvider);
       } catch {

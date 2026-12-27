@@ -38,9 +38,9 @@ export function fcFixture(
       '@midwayjs/fc-starter': { BootstrapStarter },
       './dist/common/clientIp': require('../../src/common/clientIp'),
       './dist/service/resume/http': { handleResume },
-      './dist/service/resume/shared': runtime
-        ? { createSharedResume: () => runtime }
-        : require('../../src/service/resume/shared'),
+      './dist/service/resume/privateConfig': runtime
+        ? { createPrivateSharedResume: () => runtime }
+        : require('../../src/service/resume/privateConfig'),
     };
     const capture = (...args: unknown[]) =>
       events.push(args.map(String).join(' '));
