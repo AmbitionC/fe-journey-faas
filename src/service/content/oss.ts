@@ -52,7 +52,7 @@ function extOf(filename: string): string {
 export class OssService {
   private client: OSS | undefined;
 
-  constructor() {
+  constructor(secure = false) {
     const accessKeyId = process.env.OSS_ACCESS_KEY_ID || '';
     const accessKeySecret = process.env.OSS_ACCESS_KEY_SECRET || '';
     // 若 key 缺失则 client 保持 undefined，调用时会得到明确错误（I4）
@@ -60,6 +60,7 @@ export class OssService {
     // key 存在时初始化失败要抛出，以便运维及时发现配置问题（I4）
     this.client = new OSS({
       region: REGION,
+      ...(secure ? { secure: true } : {}),
       accessKeyId,
       accessKeySecret,
       bucket: BUCKET,
@@ -208,6 +209,26 @@ export class OssService {
       );
     }
     return buf.length;
+  }
+
+  /** Private previews stay behind the authenticated API. Fail closed on ACL or size drift. */
+  async readPrivate(objKey: string, expectedSize: number): Promise<Buffer> {
+    this.assertClient();
+    const [acl, meta] = await Promise.all([
+      this.client!.getACL(objKey, { timeout: 5000 }),
+      this.client!.getObjectMeta(objKey, { timeout: 5000 }),
+    ]);
+    if (
+      acl.acl !== 'private' ||
+      Number(meta.res.headers['content-length']) !== expectedSize
+    ) {
+      throw new Error('私有素材权限或大小不符');
+    }
+    const result = await this.client!.get(objKey, {
+      timeout: 8000,
+      headers: { Range: `bytes=0-${expectedSize - 1}` },
+    });
+    return result.content;
   }
 
   /** 按完整 objKey 读取文本对象（如 manifest.json）；不存在返回 null */
