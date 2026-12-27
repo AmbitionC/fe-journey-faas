@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { IncomingHttpHeaders } from 'http';
 import { DataSource, FindOneOptions } from 'typeorm';
 import { AuthMiddleware } from '../../middleware/auth';
@@ -50,18 +51,30 @@ export async function requireOwner(
   );
   const now = Math.floor(Date.now() / 1000);
   const max = AuthMiddleware.ABSOLUTE_MAX_AGE;
-  // Existing login writes the token with a TTL. On first use the site's middleware
-  // establishes an NX companion key. A failed Redis read must not grant access.
-  let issued = await redis.get(key + ':iat');
-  if (issued === null) {
-    await redis.set(key + ':iat', String(now), 'EX', max + 7 * 86400, 'NX');
-    issued = await redis.get(key + ':iat');
+  // Redis ACLs cannot constrain SET to NX. The site owns token:* (including
+  // :iat); retain an earlier local first-use time without writing those keys.
+  const shared = await redis.get(key + ':iat');
+  const valid = (raw: string) => {
+    const issued = Number(raw);
+    check(
+      /^\d+$/.test(raw) &&
+        Number.isSafeInteger(issued) &&
+        issued > 0 &&
+        issued <= now &&
+        now - issued < max,
+      'LOGIN'
+    );
+    return issued;
+  };
+  const first = shared === null ? now : valid(shared);
+  const local =
+    'resume:iat:' + createHash('sha256').update(token).digest('hex');
+  let seen = await redis.get(local);
+  if (seen === null) {
+    await redis.set(local, String(first), 'EX', max + 7 * 86400, 'NX');
+    seen = await redis.get(local);
   }
-  const iat = Number(issued);
-  check(
-    Number.isSafeInteger(iat) && iat > 0 && iat <= now && now - iat < max,
-    'LOGIN'
-  );
+  valid(seen);
   return info.userId as string;
 }
 

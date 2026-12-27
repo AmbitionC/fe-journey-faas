@@ -496,7 +496,7 @@ describe('resume runtime credential isolation', () => {
 
   it('only builds a dedicated pool, without connecting or syncing schema', () => {
     const db = createResumePool({
-      DB_HOST: 'db.example.invalid',
+      RESUME_DB_HOST: 'db.example.invalid',
       RESUME_DB_USER: 'scoped-user',
       RESUME_DB_PASS: 'scoped-pass',
       get DB_USER(): string {
@@ -510,7 +510,7 @@ describe('resume runtime credential isolation', () => {
     assert.equal(db.options.type, 'mysql');
     assert.equal(db.options.username, 'scoped-user');
     assert.equal(db.options.password, 'scoped-pass');
-    assert.equal(db.options.database, 'fe-journey');
+    assert.equal(db.options.database, 'resume_private');
     assert.equal(db.options.logging, false);
     assert.equal(db.options.synchronize, false);
     assert.equal(db.options.migrationsRun, false);

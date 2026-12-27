@@ -426,7 +426,7 @@ async function bootstrap() {
         const { handleResume } = require('./dist/service/resume/http');
         const { resumeRuntime } = require('./dist/service/resume/runtime');
         return await handleResume(req, res, url,
-          () => resumeRuntime(redisService, entitlementService?.membershipConfig));
+          () => resumeRuntime());
       } catch {
         if (!res.headersSent) {
           res.statusCode = 503;
