@@ -41,7 +41,11 @@ async function main() {
   console.log(`\n判分正确率 ${report.gradeAccuracy.rate * 100}%`);
 }
 
-main().catch((e) => {
-  console.error('eval failed', e);
-  process.exit(1);
-});
+// Midway discovers and imports compiled modules at startup. Only the explicit
+// offline eval command may execute this CLI and call the model.
+if (require.main === module) {
+  main().catch((e) => {
+    console.error('eval failed', e);
+    process.exit(1);
+  });
+}
