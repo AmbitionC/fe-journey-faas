@@ -35,7 +35,7 @@ export function fcFixture(
         }),
       },
       path: { join },
-      './main-compat-defaults.cjs': require('../../main-compat-defaults.cjs'),
+      './dist/common/mainCompatDefaults': require('../../src/common/mainCompatDefaults'),
       '@midwayjs/fc-starter': { BootstrapStarter },
       './dist/common/clientIp': require('../../src/common/clientIp'),
       './dist/service/resume/http': { handleResume },

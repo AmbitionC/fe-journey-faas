@@ -29,7 +29,8 @@ export function prepareShared(env: NodeJS.ProcessEnv, writes = WRITES_ENABLED) {
     check(host && host.length <= 253 && /^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(host) &&
       username?.trim() && password?.trim(), 'PAUSED');
     const model = writes && (env.LLM_PROVIDER || 'deepseek') === 'deepseek' &&
-      env.LLM_API_KEY && /^sk-[A-Za-z0-9_-]{16,253}$/.test(env.LLM_API_KEY)
+      env.LLM_API_KEY && /^sk-[A-Za-z0-9_-]{16,253}$/.test(env.LLM_API_KEY) &&
+      !Object.entries(env).some(([k,v]) => k !== 'LLM_API_KEY' && v === env.LLM_API_KEY)
       ? env.LLM_API_KEY : null;
     // A dedicated no-log pool, not new infrastructure or credentials. Do not reuse
     // the main TypeORM logger, mutate its settings or invoke schema migrations.

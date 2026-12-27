@@ -185,7 +185,12 @@ jobs:
       # FC 3.0 Web 函数：单函数 server.js，环境变量经 ${env('...')} 注入到函数
       - name: Deploy (FC3 web function)
         if: env.PROJECT_SOURCE_ONLY != 'true'
-        run: s fcJourneyMain deploy -y --access aliyun
+        env:
+          RESUME_KEY: ${{ secrets.RESUME_KEY }}
+        run: |
+          set -euo pipefail
+          node scripts/resume-main-env.cjs --prepare
+          s fcJourneyMain deploy -y --access aliyun
 
       - name: Deploy only web function code for project packages
         if: env.PROJECT_SOURCE_ONLY == 'true'

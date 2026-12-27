@@ -39,7 +39,7 @@ describe('shared Web resume activation', () => {
     assert.deepEqual(o.entities, []);
     assert.equal(p.limits.dailyAttempts, 20);
     assert.equal(typeof p.analyze, 'function');
-    for (const read of [prepareShared(e, false), prepareShared({...e,LLM_PROVIDER:'openai'}), prepareShared({...e,LLM_API_KEY:undefined})]) {
+    for (const read of [prepareShared(e, false), prepareShared({...e,LLM_PROVIDER:'openai'}), prepareShared({...e,LLM_API_KEY:undefined}), prepareShared({...e,DB_PASS:e.LLM_API_KEY})]) {
       assert.equal(read.analyze, null); assert.equal(read.limits.dailyAttempts,0);
       assert.equal(read.vault.owner('synthetic-owner'), p.vault.owner('synthetic-owner'));
     }
