@@ -9,6 +9,11 @@ const DEFAULTS = Object.freeze({
   MEMBERSHIP_FREE: 'true', HEALTH_DB_NAME: 'health',
   ALIPAY_RETURN_URL: 'https://www.agent-journey.cn/developer',
 });
+// These 12 keys were absent from the actual production map, and each current
+// consumer treats the empty string exactly as absent. Any nonempty override is retained.
+const EMPTY_OPTIONAL = Object.freeze(['ALIPAY_GATEWAY','DM_SMTP_HOST','EMBEDDING_API_KEY',
+  'HEALTH_VISION_API_KEY','HEALTH_VISION_BASE_URL','HEALTH_VISION_MODEL','INVEST_ADMIN_PHONE',
+  'PAY_NOTIFY_EMAIL','PAY_NOTIFY_SMS_SIGN','PAY_NOTIFY_SMS_TEMPLATE','POS_ALERT_MENTION','PROJECT_TRIAL_TOKEN_DAILY']);
 function check(ok) { if (!ok) throw new Error('Main FC environment plan rejected'); }
 function parseValue(text, env) {
   const ref = /^\$\{env\('([A-Z0-9_]+)'(?:, '([^']*)')?\)\}$/.exec(text);
@@ -43,25 +48,27 @@ function planMainEnvironment(source, env) {
     const [,key,text]=m; seen.add(key);
     const value=parseValue(text,env);
     check(typeof value==='string');
-    if (Object.hasOwn(DEFAULTS,key) && value===DEFAULTS[key]) { omitted.push(key); continue; }
+    if ((Object.hasOwn(DEFAULTS,key) && value===DEFAULTS[key]) ||
+        (EMPTY_OPTIONAL.includes(key) && value==='')) { omitted.push(key); continue; }
     values[key]=value; kept.push(line);
   }
-  check(Object.keys(DEFAULTS).every(k=>seen.has(k)) && seen.has('ALIPAY_NOTIFY_URL') && seen.has('NODE_ENV'));
+  check([...Object.keys(DEFAULTS),...EMPTY_OPTIONAL].every(k=>seen.has(k)) && seen.has('ALIPAY_NOTIFY_URL') && seen.has('NODE_ENV'));
   values.RESUME_KEY=root;
   const raw=Object.entries(values).reduce((n,[k,v])=>n+Buffer.byteLength(k)+Buffer.byteLength(v),0);
   const json=Buffer.byteLength(JSON.stringify(values));
   check(raw<=LIMIT && json<=LIMIT);
   // Keep references, not resolved values; Serverless Devs receives the secret only in the deploy process environment.
   kept.push("        RESUME_KEY: ${env('RESUME_KEY')}");
-  return { text:[...lines.slice(0,header+1),...kept,...lines.slice(stop)].join('\n'), raw, json, count:Object.keys(values).length, omitted };
+  return { text:[...lines.slice(0,header+1),...kept,...lines.slice(stop)].join('\n'), raw, json, count:Object.keys(values).length, omitted, keys:Object.keys(values) };
 }
 if(require.main===module) {
   try {
-    check(process.argv.length===3 && process.argv[2]==='--prepare');
+    check(process.argv.length===3 && ['--check','--prepare'].includes(process.argv[2]));
     const result=planMainEnvironment(fs.readFileSync('s.yaml','utf8'),process.env);
     // Only a generated runner-local template. Never place actual secret bytes in it.
-    fs.writeFileSync('s.yaml',result.text,{mode:0o600});
-    console.log(JSON.stringify({raw:result.raw,json:result.json,count:result.count,omitted:result.omitted}));
+    if(process.argv[2]==='--prepare') fs.writeFileSync('s.yaml',result.text,{mode:0o600});
+    // Pipe aggregate/key names only to the live-check script. No env values.
+    console.log(JSON.stringify({raw:result.raw,json:result.json,count:result.count,omitted:result.omitted,keys:result.keys}));
   } catch { console.error('Main FC environment preflight refused; no deployment'); process.exitCode=1; }
 }
-module.exports={planMainEnvironment,DEFAULTS};
+module.exports={planMainEnvironment,DEFAULTS,EMPTY_OPTIONAL};
