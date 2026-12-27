@@ -37,6 +37,12 @@ function identity(env: Env, role: 'DB' | 'MEMBER_DB' | 'SESSION') {
   return { host, username, password };
 }
 
+function reportSchema(env: Env) {
+  const schema = env.RESUME_DB_SCHEMA ?? 'resume_private';
+  check(schema === 'fe-journey' || schema === 'resume_private', 'UNAVAILABLE');
+  return schema;
+}
+
 // Construct clients without opening sockets. Neither login can fall back to
 // the main application's host, service container or ORM configuration.
 export function createResumePool(env: Env, role: 'DB' | 'MEMBER_DB' = 'DB') {
@@ -44,7 +50,7 @@ export function createResumePool(env: Env, role: 'DB' | 'MEMBER_DB' = 'DB') {
     type: 'mysql',
     connectorPackage: 'mysql2',
     ...identity(env, role),
-    database: role === 'DB' ? 'resume_private' : 'fe-journey',
+    database: role === 'DB' ? reportSchema(env) : 'fe-journey',
     charset: 'utf8mb4',
     logging: false,
     synchronize: false,
@@ -64,6 +70,7 @@ const keys = [
   'RESUME_MODE',
   'RESUME_REPORT_KEY',
   'RESUME_DB_HOST',
+  'RESUME_DB_SCHEMA',
   'RESUME_DB_USER',
   'RESUME_DB_PASS',
   'RESUME_MEMBER_DB_HOST',
@@ -97,7 +104,8 @@ export function prepareResume(source: Env) {
   const reader = identity(env, 'MEMBER_DB');
   const session = identity(env, 'SESSION');
   check(
-    db.host !== reader.host && db.username !== reader.username,
+    db.username !== reader.username &&
+      (reportSchema(env) === 'fe-journey' || db.host !== reader.host),
     'UNAVAILABLE'
   );
   const model = configuredKey(env);

@@ -116,6 +116,28 @@ describe('isolated resume release contract', () => {
     p.sessions.disconnect();
   });
 
+  it('allows explicitly shared existing report tables with separate scoped identities', () => {
+    const env = {
+      ...fixture(),
+      RESUME_DB_SCHEMA: 'fe-journey',
+      RESUME_DB_HOST: 'legacy.fixture.invalid',
+    };
+    const p = prepareResume(env);
+    assert.equal((p.report.options as any).database, 'fe-journey');
+    assert.equal((p.reader.options as any).database, 'fe-journey');
+    assert.equal((p.report.options as any).host, (p.reader.options as any).host);
+    assert.notEqual(p.report.options.username, p.reader.options.username);
+    assert.notEqual(p.report.options.password, p.reader.options.password);
+    p.sessions.disconnect();
+    for (const patch of [
+      { RESUME_DB_SCHEMA: undefined },
+      { RESUME_DB_SCHEMA: 'mysql' },
+      { RESUME_DB_USER: env.RESUME_MEMBER_DB_USER },
+      { RESUME_DB_PASS: env.RESUME_MEMBER_DB_PASS },
+    ])
+      assert.throws(() => prepareResume({ ...env, ...patch }), rejected);
+  });
+
   it('requires a distinct scoped identity for each purpose and a bounded write budget', () => {
     const e = fixture();
     for (const k of Object.keys(e).filter(k => k !== 'RESUME_MODE')) {
