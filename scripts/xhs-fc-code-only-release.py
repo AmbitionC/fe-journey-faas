@@ -1,0 +1,202 @@
+"""Root-exclusive code-only release, exactly one existing FC3 Web function."""
+import argparse, datetime, hashlib, importlib.util, inspect, json, logging, os, re, subprocess, sys, time, urllib.error, urllib.request
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('stage',Path(__file__).with_name('xhs-stage-dual-archive.py'))
+stage=importlib.util.module_from_spec(spec);spec.loader.exec_module(stage)
+FUNCTION='fe-journey-main'
+BASE='4032458804171525261'
+CANDIDATE='15286732059237962890'
+ROLLBACK='3436593123522665243'
+FINGERPRINT='d369e6174cf136ae7592287d51d7f279cb160191d134d30ccb447ff2107da36c'
+BASE_URL='https://fe-journey-main-ktantdfjcs.cn-hangzhou.fcapp.run'
+MUTABLE_META={'codeChecksum','codeSize','lastModifiedTime','lastUpdateStatus','lastUpdateStatusReason','lastUpdateStatusReasonCode','state','stateReason','stateReasonCode'}
+class Hold(Exception):pass
+def need(ok, label):
+    if not ok:raise Hold(label)
+def emit(**kv):print(json.dumps(kv,sort_keys=True),flush=True)
+def sdk():
+    from alibabacloud_fc20230330.client import Client
+    from alibabacloud_fc20230330 import models
+    from alibabacloud_tea_openapi import models as open_models
+    from darabonba.runtime import RuntimeOptions
+    from darabonba.policy.retry import RetryOptions
+    need('runtime' in inspect.signature(Client.update_function_with_options).parameters,'sdk_runtime_contract')
+    def req(crc):
+        choices={v[3]:stage.PREFIX+v[1]+'.zip' for v in stage.OBJECTS}
+        need(crc in choices,'release_crc_outside_scope')
+        body=models.UpdateFunctionInput(code=models.InputCodeLocation(checksum=crc,oss_bucket_name=stage.c.BUCKET,oss_object_name=choices[crc]))
+        expected={'code':{'checksum':crc,'ossBucketName':stage.c.BUCKET,'ossObjectName':choices[crc]}}
+        need(body.to_map()==expected,'sdk_not_code_only')
+        request=models.UpdateFunctionRequest(body=body)
+        need(request.to_map()=={'body':expected},'sdk_unexpected_request')
+        return request
+    # Explicitly disabled retries; inspect exact runtime contract, fail closed.
+    retry=RetryOptions({"retryable":False,"maxAttempts":1})
+    runtime=RuntimeOptions(retry_options=retry,autoretry=False,max_attempts=1,connect_timeout=10000,read_timeout=120000)
+    need(runtime.autoretry is False and runtime.max_attempts==1 and retry.retryable is False and retry.max_attempts==1,'sdk_retry_not_disabled')
+    req(CANDIDATE);req(ROLLBACK)
+    return Client,models,open_models,runtime,req,retry
+def client_for():
+    Client,models,op,runtime,req,retry=sdk()
+    account=os.environ['FC_ACCOUNT_ID']
+    need(bool(re.fullmatch(r'\d{10,24}',account)) and bool(os.environ.get('FC_AK_ID')) and bool(os.environ.get('FC_AK_SECRET')),'existing_identity_missing')
+    client=Client(op.Config(access_key_id=os.environ['FC_AK_ID'],access_key_secret=os.environ['FC_AK_SECRET'],endpoint=f'{account}.cn-hangzhou.fc.aliyuncs.com',protocol='HTTPS',retry_options=retry,connect_timeout=10000,read_timeout=120000))
+    return client,models,runtime,req
+def snapshot(client,models,allowed_transition=None):
+    f=client.get_function(FUNCTION,models.GetFunctionRequest(qualifier='LATEST')).body
+    need(f is not None and f.function_name==FUNCTION,'unexpected_function')
+    current=client.get_function_code(FUNCTION,models.GetFunctionCodeRequest(qualifier='LATEST')).body
+    old=client.get_function_code(FUNCTION,models.GetFunctionCodeRequest(qualifier='2')).body
+    crc=str(current.checksum);function_crc=str(f.code_checksum)
+    need(str(old.checksum)==BASE,'immutable_drift')
+    consistent=crc==function_crc
+    need(consistent or (allowed_transition is not None and crc in allowed_transition and function_crc in allowed_transition and (f.state!='Active' or f.last_update_status!='Successful')),'checksum_drift')
+    trs=client.list_triggers(FUNCTION,models.ListTriggersRequest(limit=100)).body
+    need(not trs.next_token and len(trs.triggers or [])==1,'unexpected_trigger_count')
+    tr=trs.triggers[0]
+    need(tr.trigger_type=='http' and tr.qualifier=='LATEST' and tr.http_trigger is not None,'trigger_not_http_latest')
+    # Only compare configuration data in memory; never return it in output.
+    full=f.to_map();config={k:v for k,v in full.items() if k not in MUTABLE_META}
+    need('environmentVariables' in config and isinstance(config['environmentVariables'],dict),'environment_unavailable')
+    runtime=f.custom_runtime_config
+    public={k:getattr(f,k,None) for k in ('runtime','cpu','memory_size','disk_size','timeout','instance_concurrency')}
+    public.update(commandExpected=runtime.command==['noderuntime/bin/node','server.js'],portExpected=runtime.port==9000,envKeyCount=len(f.environment_variables or {}),triggerCount=1,triggerTypes=['http'])
+    need(hashlib.sha256(json.dumps(public,sort_keys=True).encode()).hexdigest()==FINGERPRINT,'nonsecret_configuration_drift')
+    return {'crc':crc,'consistent':consistent,'config':config,'trigger':tr.to_map(),'state':f.state,'update':f.last_update_status,'mtime':f.last_modified_time}
+def same_settings(before,after):
+    # Includes exact env values, role, tags, network, mounts, lifecycle, custom runtime and trigger detail. No serialization to logs/disk.
+    return (before['config']==after['config'] and before['trigger']==after['trigger'])
+def ready(s):
+    return s['consistent'] and s['state']=='Active' and s['update']=='Successful'
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kw):raise Hold('unexpected_http_redirect')
+def request(path,expected,origin=None,options=False,kind=None):
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    headers={'Cache-Control':'no-cache'}
+    if origin:headers['Origin']=origin
+    if options:headers.update({'Access-Control-Request-Method':'GET','Access-Control-Request-Headers':'token'})
+    resp=None
+    try:
+        req=urllib.request.Request(BASE_URL+path,headers=headers,method='OPTIONS' if options else 'GET')
+        try:resp=opener.open(req,timeout=20)
+        except urllib.error.HTTPError as e:resp=e
+        status=resp.status
+        ok=status==expected
+        if origin:
+            ok=ok and resp.headers.get('Access-Control-Allow-Origin')==origin and resp.headers.get('Access-Control-Allow-Credentials','').lower()=='true'
+        if options:ok=ok and 'token' in resp.headers.get('Access-Control-Allow-Headers','').lower()
+        if kind in ('nav','xhs') and ok:
+            data=resp.read(4*1024*1024+1);ok=len(data)<=4*1024*1024
+            if ok:
+                body=json.loads(data)
+                if kind=='nav':ok=body.get('success') is True and isinstance(body.get('data',{}).get('navData'),list)
+                else:ok=body.get('success') is False and body.get('message')=='请先登录管理后台' and 'no-store' in resp.headers.get('Cache-Control','')
+        emit(smoke=kind or path.split('?')[0],method='OPTIONS' if options else 'GET',status=status,expected=expected,passed=bool(ok))
+        return bool(ok)
+    except Exception:
+        emit(smoke=kind or path.split('?')[0],method='OPTIONS' if options else 'GET',status=0,expected=expected,passed=False)
+        return False
+    finally:
+        if resp is not None:resp.close()
+def smoke(candidate=False):
+    # Never send model credentials, login, payment or real draft commands.
+    checks=[
+        ('/api/ai/whoami',200,None,False,None),
+        ('/copilotkit',410,None,False,None),
+        ('/invest/access',401,None,False,None),
+        ('/civil/data?name=positions&v=synthetic-invalid-version',409,None,False,None),
+        ('/article/navList?module=knowledge',200,'https://www.agent-journey.cn',False,'nav'),
+        ('/article/navList?module=knowledge',204,'https://www.agent-journey.cn',True,None),
+        ('/invest/health',204,'https://invest-journey.cn',True,None)]
+    if candidate:checks.append(('/xhs-drafts/list',401,None,False,'xhs'))
+    return all(request(*args) for args in checks)
+def staged_readback():
+    b=stage.bucket_client()
+    stage.c.metadata(b)
+    for _,sha,size,crc in stage.OBJECTS:
+        key=stage.PREFIX+sha+'.zip'
+        need(b.get_object_acl(key).acl=='private','staged_object_not_private')
+        h=b.head_object(key)
+        need(h.headers.get('x-oss-server-side-encryption')=='AES256' and str(h.headers.get('Content-Length'))==str(size),'staged_size_encryption_changed')
+        stage.auth_readback(b,key,sha,size,crc)
+        need(stage.c.anon(key,'GET')==403 and stage.c.anon(key,'HEAD')==403,'staged_public_access')
+    emit(stagedReadbackBoth=True,private=True,anonymous403=True)
+def stable_snapshot(client,models,before,expected,wait_limit=120):
+    deadline=time.monotonic()+wait_limit
+    while time.monotonic()<deadline:
+        try:
+            s=snapshot(client,models,{before['crc'],expected})
+            need(same_settings(before,s),'configuration_or_trigger_changed')
+            need(s['crc'] in (before['crc'],expected),'unexpected_crc')
+            if s['crc']==expected and ready(s):return s
+        except Hold:raise
+        except Exception:pass
+        time.sleep(5)
+    raise Hold('code_state_not_confirmed')
+def once(client,runtime,req,crc):
+    emit(stage='before_only_update',target=FUNCTION,requestedCRC=crc,requestBodyCodeOnly=True)
+    try:
+        response=client.update_function_with_options(FUNCTION,req(crc),{},runtime)
+        accepted=response.status_code in (200,202)
+        emit(stage='update_ack',acknowledged=accepted,status=response.status_code)
+        return accepted
+    except Exception as e:
+        # No retry, never print exception text, URLs or response payloads.
+        emit(stage='update_ack_unknown_or_rejected',status=stage.c.status(e),code=stage.c.code(e))
+        return False
+def run(mode):
+    if mode=='sdk-only':
+        sdk();emit(sdkContract=True,codeOnly=True,noAutomaticRetry=True,cloudCalls=0);return
+    client,models,runtime,req=client_for()
+    initial=snapshot(client,models)
+    emit(stage='initial_status',currentCRC=initial['crc'] if initial['crc'] in (BASE,CANDIDATE,ROLLBACK) else 'unexpected',consistent=initial['consistent'],state=initial['state'] if initial['state'] in ('Active','Inactive','Pending','Failed','Updating') else ('absent' if initial['state'] is None or initial['state']=='' else 'other'),lastUpdateStatus=initial['update'] if initial['update'] in ('Successful','Failed','InProgress') else ('absent' if initial['update'] is None or initial['update']=='' else 'other'),lastModifiedExpected=initial['mtime']=='2026-12-24T16:46:00Z')
+    need(initial['crc']==BASE and ready(initial),'old_runtime_not_ready_or_drifted')
+    need(smoke(False),'preexisting_public_smoke_failed')
+    staged_readback()
+    # Re-check repository/queue immediately before the last FC read and put.
+    gate_env={k:os.environ[k] for k in ('PATH','GH_TOKEN','MODE','APPROVAL','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT') if k in os.environ}
+    check=subprocess.run(['bash','scripts/xhs-release-git-gate.sh'],env=gate_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    need(check.returncode==0,'final_git_or_workflow_gate')
+    before=snapshot(client,models)
+    need(before['crc']==BASE and ready(before) and same_settings(initial,before),'prewrite_state_changed')
+    emit(preflight=True,oldCRC=BASE,immutable2CRC=BASE,configurationExactDuringPreflight=True,latestHttpTrigger=True)
+    if mode=='preflight':return
+    need(os.environ.get('GITHUB_RUN_ATTEMPT')=='1' and os.environ.get('RELEASE_APPROVAL')=='xhs-web-code-only-1227','explicit_release_gate')
+    # Do not begin a write near the reserved 15:00 collector; root window ends 14:45.
+    need(datetime.datetime.now(datetime.timezone.utc)<datetime.datetime(2026,12,27,6,45,tzinfo=datetime.timezone.utc),'release_window_closed')
+    ack=once(client,runtime,req,CANDIDATE)
+    # With unknown ACK, never repeat candidate update. Only verify actual state.
+    try:after=stable_snapshot(client,models,before,CANDIDATE)
+    except Exception:
+        # Reconcile current checksum and health once, never repeat candidate update.
+        try:
+            observed=snapshot(client,models)
+            emit(reconciledKnownCRC=observed['crc'] if observed['crc'] in (BASE,CANDIDATE,ROLLBACK) else 'unexpected',runtimeActive=ready(observed),settingsUnchanged=same_settings(before,observed),baselineHealthy=smoke(False) if ready(observed) else False)
+        except Exception:emit(reconciliationUnavailable=True)
+        raise
+    emit(candidateCRC=after['crc'],environmentUnchanged=before['config']['environmentVariables']==after['config']['environmentVariables'],configurationUnchanged=same_settings(before,after),triggerUnchanged=before['trigger']==after['trigger'],acknowledged=ack)
+    # Two bounded smoke rounds, no retries of mutation. Rollback only on actual
+    # confirmed candidate and verified functional failure, never on drift.
+    healthy=smoke(True)
+    if not healthy:
+        time.sleep(10);healthy=smoke(True)
+    if healthy:
+        final=snapshot(client,models);need(final['crc']==CANDIDATE and ready(final) and same_settings(before,final),'final_configuration_or_crc_changed')
+        emit(result='CANDIDATE_HEALTHY',codeOnly=True,environmentUnchanged=True,configurationUnchanged=True,triggerUnchanged=True,immutable2CRC=BASE)
+        return
+    # Root pre-authorizes one guarded fallback only on confirmed candidate with failed smoke.
+    check=snapshot(client,models)
+    need(check['crc']==CANDIDATE and ready(check) and same_settings(before,check),'rollback_not_authorized_state')
+    need(datetime.datetime.now(datetime.timezone.utc)<datetime.datetime(2026,12,27,6,55,tzinfo=datetime.timezone.utc),'rollback_window_closed')
+    once(client,runtime,req,ROLLBACK)
+    rolled=stable_snapshot(client,models,check,ROLLBACK)
+    need(same_settings(before,rolled) and smoke(False),'guarded_rollback_not_healthy')
+    emit(result='ROLLED_BACK_GUARDED_NOT_ORIGINAL_V2',rollbackCRC=ROLLBACK,environmentUnchanged=True,configurationUnchanged=True,triggerUnchanged=True,immutable2CRC=BASE)
+    raise Hold('candidate_failed_smoke_rollback_completed')
+if __name__=='__main__':
+    logging.disable(logging.CRITICAL);os.umask(0o077)
+    parser=argparse.ArgumentParser();parser.add_argument('--mode',choices=('sdk-only','preflight','release'),required=True);args=parser.parse_args()
+    try:run(args.mode)
+    except Exception as e:
+        emit(result='HOLD',reason=str(e) if isinstance(e,Hold) else 'unconfirmed_control_plane_or_preflight',status=stage.c.status(e),code=stage.c.code(e),noAutomaticRetry=True)
+        sys.exit(1)
