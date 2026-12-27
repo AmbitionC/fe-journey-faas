@@ -258,7 +258,7 @@ export default {
     provider: process.env.LLM_PROVIDER || 'deepseek',
     apiKey: process.env.LLM_API_KEY || '',
     // 模型名真源在 ./llmModel.ts：2026-11-07 owner 定全部换到 DeepSeek V4.1 Flash（官方模型名就是
-    // deepseek-flash，当前指向 V4.1-Flash-1017）。线上 LLM_MODEL / IRIS_REPORT_MODEL 若还是
+    // deepseek-flash，2026-12-25 核对指向 V4.1-Flash-1214）。线上 LLM_MODEL / IRIS_REPORT_MODEL 若还是
     // deepseek-chat / deepseek-v4-flash / deepseek-v4-pro 等旧名会被归一到 Flash 并打一行日志。
     // 非思考 / 思考同一个模型名，思考由请求体 thinking 参数控制（见 proxy.buildRequestBody）；
     // ⚠️ DeepSeek 把 thinking 与 reasoning_effort 都省略时默认**开启**思考，所以非思考必须显式传 disabled。

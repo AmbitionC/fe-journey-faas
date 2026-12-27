@@ -33,6 +33,7 @@ let coachAgentService = null;
 let mcpRuntimePromise = null;
 let irisCreditService = null;
 let entitlementService = null;
+let resumeProvider;
 let irisErrorCode = () => null;
 
 // MCP（/mcp/agent、/mcp/invest、/mcp/admin/*）：API Key 鉴权的对外数据服务，
@@ -442,6 +443,25 @@ async function bootstrap() {
 
   async function route(req, res) {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    // Private resume endpoint: bounded JSON only. Do not pass provider/SQL errors or
+    // request bodies to the generic framework, request logger or AI history.
+    if (url.pathname === '/api/resume' || url.pathname.startsWith('/api/resume/')) {
+      try {
+        const { handleResume } = require('./dist/service/resume/http');
+        if (!resumeProvider) {
+          const { createSharedResume } = require('./dist/service/resume/shared');
+          resumeProvider = createSharedResume(process.env, redisService, entitlementService);
+        }
+        return await handleResume(req, res, url, resumeProvider);
+      } catch {
+        if (!res.headersSent) {
+          res.statusCode = 503;
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        }
+        return res.end(JSON.stringify({ success: false, code: 'UNAVAILABLE', message: '简历分析暂时不可用。' }));
+      }
+    }
     // /copilotkit 已下线（@copilotkit/runtime 与 dist/copilot 早已不在包里）：2026-11-04 前访问它会在
     // require 处抛错、变成未处理的 Promise 拒绝，直接把整个实例打崩（一个请求就能让所有在途请求 502）。
     if (url.pathname === '/copilotkit') {
