@@ -8,7 +8,7 @@
  * - /mcp/* 同样绕过框架：对外 MCP 数据服务（API Key 鉴权，见 src/mcp/http.ts）。
  */
 // Resolve only previously explicit, versioned main-Web defaults before imports.
-require('./main-compat-defaults.cjs').applyMainCompatDefaults(process.env);
+require('./dist/common/mainCompatDefaults').applyMainCompatDefaults(process.env);
 const http = require('http');
 const { join } = require('path');
 // 辅助调用判定（与 src/function/ai.ts 共用；编译产物在 dist/common）
