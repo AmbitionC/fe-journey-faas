@@ -161,7 +161,96 @@ async function selectionSnapshot(row, home, day) {
   return { doc, source: { url: row.url, sourceHash: row.sourceHash, published, checkedAt, selection } };
 }
 
+// Historical originals are not modern collector envelopes. This read-only
+// adapter is limited to explicitly reviewed weekly receipts and the actual old
+// publication/review chain; it never creates a new source or modern receipt.
+async function legacyInterviewSnapshot(row, home, day) {
+  check(row.channel === 'interview' && row.legacyType === 'verified-historical-interview-v1' &&
+    row.selectionType == null && row.day === day && scopedDay(day) && scopedDay(row.evidenceDay) &&
+    Date.parse(day) >= Date.parse(row.evidenceDay) && Date.parse(day) - Date.parse(row.evidenceDay) <= 7 * 86400000 &&
+    !row.comments && !row.commentsHash && canonical(row.url), 'legacy_scope');
+  const root = path.join(home, '.data-collector/reports/nowcoder-daily-content');
+  const week = path.join(home, 'Documents/Codex', row.evidenceDay, 'XHS-Week');
+  const receiptPath = path.join(week, day, 'source-receipt.private.json');
+  check(row.legacyReceipt === receiptPath, 'legacy_path');
+  const r = await archive(receiptPath, week, row.legacyHash);
+  const relative = path.relative(root, row.source);
+  const match = relative.match(/^(20\d\d-\d\d-\d\d\/session-\d{4}\/batch-\d+)\/source\/([a-f0-9]{12})\/source\.json$/);
+  check(match && r.type === 'verified-historical-interview' && r.rawFile === row.source &&
+    r.sourceHash === row.sourceHash && r.key === row.articleKey, 'legacy_path');
+  const [, batch, sourceId] = match;
+  const {document: doc} = await archive(row.source, root, row.sourceHash);
+  check(doc?.source === 'nowcoder' && doc.kind === 'post' && doc.canonicalUrl === row.url &&
+    doc.title && typeof doc.text === 'string' && typeof doc.html === 'string' &&
+    Date.parse(doc.publishedAt) <= Date.parse(doc.collectedAt) && Date.parse(doc.collectedAt) <= Date.now() &&
+    doc.sourceMetadata?.contentAccess === 'full' && doc.sourceMetadata.questionCount === row.count &&
+    doc.sourceMetadata.interviewRound === row.round, 'legacy_source');
+  const t = r.officialTerminal, i = r.independentReview;
+  const publication = [batch, batch + '/short-publication'].find(b =>
+    t?.path === b + '/end-to-end-acceptance.actual.private.json');
+  check(publication && i?.originalPath === i?.path && i?.canonicalMatch === true &&
+    i.path.startsWith(publication + '/content-review/') &&
+    /^(?:session-\d{4}\/)?independent-content-review\.final\.actual\.private\.json$/.test(i.path.slice((publication + '/content-review/').length)), 'legacy_review');
+  const terminal = await archive(path.join(root,t.path), root,t.sha256);
+  const review = await archive(path.join(root,i.path), root,i.sha256);
+  const singleton = (a,v) => Array.isArray(a) && a.length === 1 && a[0] === v;
+  check(terminal.status === 'end_to_end_verified' && t.status === terminal.status &&
+    terminal.pr === t.pr && Number.isSafeInteger(t.pr) && t.pr > 0 && terminal.sourceCommit === t.commit &&
+    /^[a-f0-9]{40}$/.test(t.commit) && terminal.verifiedAt === t.verifiedAt &&
+    Date.parse(doc.collectedAt) <= Date.parse(terminal.verifiedAt) && Date.parse(terminal.verifiedAt) <= Date.now() &&
+    terminal.interviewsPublished === 1 && terminal.databaseVerified === 1 && Number.isSafeInteger(terminal.readerIndividualOk) && terminal.readerIndividualOk >= 1 &&
+    singleton(terminal.articleKeys,r.key) && singleton(terminal.sourceIds,sourceId) &&
+    review.decision === 'approved' && singleton(review.articleKeys,r.key) &&
+    Array.isArray(review.blockingFindings) && review.blockingFindings.length === 0 &&
+    typeof terminal.publicationDigest === 'string' && /^[a-f0-9]{64}$/.test(terminal.publicationDigest) &&
+    terminal.publicationDigest === review.publicationDigest, 'legacy_review');
+  const final = terminal.evidence?.finalReview;
+  check(final?.path === path.join(root,publication,'resource-content-review.final.private.json'), 'legacy_review');
+  const wrapper = await archive(final.path,root,final.sha256);
+  check(wrapper.decision === 'approved' && wrapper.publicationDigest === terminal.publicationDigest &&
+    singleton(wrapper.articleKeys,r.key) && wrapper.independentReview?.path === path.join(root,i.path) &&
+    wrapper.independentReview?.sha256 === i.sha256 &&
+    Array.isArray(review.sourceEvidence) && review.sourceEvidence.length === 1, 'legacy_review');
+  const ev = review.sourceEvidence[0];
+  check(ev.path === row.source && ev.sha256 === row.sourceHash && ev.documentJson === true &&
+    ev.sourceId === sourceId && ev.articleKey === r.key && ev.canonicalUrl === row.url, 'legacy_review');
+  // All original Unicode groups are individually hashed, in order, with no
+  // internal gaps. The HTML must independently identify the same exact group
+  // starts; complete original text equivalence prevents hidden missing lines.
+  const cp = [...doc.text], proofs = r.spanProofs;
+  const compact = s => s.replace(/<[^>]*>/g,'').replace(/&nbsp;/gi,' ').replace(/\s+/g,'');
+  check(Array.isArray(proofs) && proofs.length === row.count && row.count > 0 && row.count <= 50 &&
+    compact(doc.html) === compact(doc.text), 'legacy_coverage');
+  let end = null;
+  const starts = [], items = [];
+  for (const [n,q] of proofs.entries()) {
+    const span = q.sourceSpan;
+    check(q.position === n+1 && Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger) &&
+      span[0] >= 0 && span[0] < span[1] && span[1] <= cp.length && (end === null || span[0] === end), 'legacy_coverage');
+    const original = cp.slice(...span).join('');
+    const found = original.match(/^(\d{1,3})[.．、)）]\s*([\s\S]+)$/);
+    check(found && Number(found[1]) === n+1 && sha(original) === q.sourceSpanSha256, 'legacy_coverage');
+    starts.push(compact(cp.slice(0,span[0]).join('')).length); items.push(found[2].trim()); end = span[1];
+  }
+  const pre = compact(cp.slice(0,proofs[0].sourceSpan[0]).join(''));
+  const tail = cp.slice(end).join('');
+  check(!/[?？]/.test(pre + tail) && !/^\d{1,3}[.．、)）]/.test(tail.trim()), 'legacy_coverage');
+  let offset = 0; const htmlStarts = [];
+  for (const line of doc.html.split(/<br\b[^>]*>|<\/p>/i).map(compact).filter(Boolean)) {
+    let prefix = 0;
+    if (offset === 0 && pre && line.startsWith(pre)) prefix = pre.length;
+    const found = line.slice(prefix).match(/^(\d{1,3})[.．、)）]/);
+    if(found) {check(Number(found[1]) === htmlStarts.length+1,'legacy_coverage');htmlStarts.push(offset+prefix);}
+    offset += line.length;
+  }
+  check(JSON.stringify(htmlStarts) === JSON.stringify(starts), 'legacy_coverage');
+  const context = s => s.replace(/[\s｜|·\-]/g,'').toLowerCase();
+  check([row.company,row.role,row.round].every(v => typeof v === 'string' && v && context(doc.title).includes(context(v))), 'legacy_context');
+  return { doc, items, source:{url:row.url,sourceHash:row.sourceHash,published:doc.publishedAt,checkedAt:stamp()} };
+}
+
 async function snapshot(row, home, day) {
+  if (row.legacyType != null) return legacyInterviewSnapshot(row,home,day);
   if (row.selectionType != null) return selectionSnapshot(row, home, day);
   const interview = row.channel === 'interview';
   const root = path.join(
@@ -247,7 +336,7 @@ async function candidates(directory, channel, day) {
     }
   }
   return catalog.rows.filter(
-    r => r.channel === channel && (r.selectionType == null || r.day === day) && !used.has(r.url) && !used.has(r.sourceHash)
+    r => r.channel === channel && ((r.selectionType == null && r.legacyType == null) || r.day === day) && !used.has(r.url) && !used.has(r.sourceHash)
   );
 }
 
