@@ -1,38 +1,73 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as path from 'path';
 import { DataSource } from 'typeorm';
 import { XhsDraftStore } from '../src/service/xhsDrafts/store';
 import { sha } from '../src/service/xhsDrafts/model';
 import { cleanImage } from '../src/service/xhsDrafts/assets';
 import { content, fixture, image, scope } from './xhsDrafts.fixture';
 
-// Opt in only on a throwaway, socket-only local fixture with the review schema preloaded.
-// No environment defaults, startup DDL or table cleanup.
+// Opt in only on a throwaway socket-only local fixture, or the existing
+// GitHub-hosted test workflow's disposable loopback MySQL 8 service.
+// Never use an application DSN, default business database or external credentials.
 const socketPath = process.env.XHS_TEST_SOCKET;
-const database = process.env.XHS_TEST_DATABASE || 'xhs_fixture';
-(socketPath ? describe : describe.skip)('MySQL / 日稿版本表', function () {
+const ciFixture = !socketPath &&
+  process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+  process.env.GITHUB_REPOSITORY === 'AmbitionC/fe-journey-faas' &&
+  process.env.GITHUB_WORKFLOW === 'test' &&
+  process.env.NODE_ENV === 'unittest' &&
+  process.env.DB_HOST === '127.0.0.1' &&
+  process.env.DB_USER === 'root' &&
+  process.env.DB_PASS === 'testpass';
+const database = socketPath
+  ? (process.env.XHS_TEST_DATABASE || 'xhs_fixture')
+  : ciFixture ? 'xhs_fixture_' + process.pid : 'xhs_fixture';
+if (process.env.GITHUB_ACTIONS === 'true' && !socketPath && !ciFixture)
+  console.warn('[xhs mysql fixture] skipped: not the exact opted-in GitHub-hosted loopback test service');
+(socketPath || ciFixture ? describe : describe.skip)('MySQL / 日稿版本表', function () {
   this.timeout(15000);
   const store = new XhsDraftStore();
   before(async () => {
-    assert.match(socketPath!, /^\/(?:private\/)?tmp\/aj-xhs\.[a-zA-Z0-9]+\/mysql\.sock$/);
     assert.match(database, /^xhs_fixture(?:_\d{1,20})?$/);
+    // Socket fixture keeps the original offline/data-directory assertions.
+    if (socketPath) {
+      assert.match(socketPath, /^\/(?:private\/)?tmp\/aj-xhs\.[a-zA-Z0-9]+\/mysql\.sock$/);
+      store.db = await new DataSource({
+        type: 'mysql', username: 'root', socketPath, database,
+        charset: 'utf8mb4', synchronize: false, migrationsRun: false,
+        dropSchema: false, logging: false,
+      }).initialize();
+      const [r] = await store.db.query('SELECT DATABASE() db, @@skip_networking offline, @@datadir dir');
+      assert.strictEqual(r.db, database);
+      assert.strictEqual(Number(r.offline), 1);
+      assert.strictEqual(r.dir.replace(/^\/private/, ''), socketPath.replace(/^\/private/, '').replace('mysql.sock', 'data/'));
+      return;
+    }
+    // Hardcoded test service address and dummy credentials only; no selected
+    // schema when creating the fresh test database, never use fe-journey.
+    assert.strictEqual(ciFixture, true);
+    assert.match(database, /^xhs_fixture_\d{1,20}$/);
+    const config = { host:'127.0.0.1', port:3306, user:'root', password:'testpass' };
+    const bootstrap = await require('mysql2/promise').createConnection(config);
+    try {
+      const [rows] = await bootstrap.execute('SELECT DATABASE() db, @@port port');
+      assert.strictEqual(rows[0].db, null);
+      assert.strictEqual(Number(rows[0].port), 3306);
+      await bootstrap.query('CREATE DATABASE `' + database + '` CHARACTER SET utf8mb4');
+    } finally {
+      await bootstrap.end();
+    }
     store.db = await new DataSource({
-      type: 'mysql',
-      username: 'root',
-      socketPath,
-      database,
-      charset: 'utf8mb4',
-      synchronize: false,
-      migrationsRun: false,
-      dropSchema: false,
-      logging: false,
+      type:'mysql', host:'127.0.0.1', port:3306, username:'root',
+      password:'testpass', database, charset:'utf8mb4', synchronize:false,
+      migrationsRun:false, dropSchema:false, logging:false,
     }).initialize();
-    const [r] = await store.db.query('SELECT DATABASE() db, @@skip_networking offline, @@datadir dir');
+    const [r] = await store.db.query('SELECT DATABASE() db, @@port port');
     assert.strictEqual(r.db, database);
-    assert.strictEqual(Number(r.offline), 1);
-    assert.strictEqual(
-      r.dir.replace(/^\/private/, ''),
-      socketPath!.replace(/^\/private/, '').replace('mysql.sock', 'data/')
-    );
+    assert.strictEqual(Number(r.port), 3306);
+    await store.db.query(fs.readFileSync(path.resolve(__dirname, '../scripts/migrations/20261225-xhs-draft-revisions.sql'), 'utf8'));
+    console.log('[xhs mysql fixture] created isolated GitHub-hosted loopback test schema');
   });
   after(async () => {
     if (store.db?.isInitialized) await store.db.destroy();
