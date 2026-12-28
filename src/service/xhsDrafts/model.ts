@@ -30,7 +30,27 @@ export type ImageRef = {
   width: number;
   height: number;
 };
+export type Taste = 'good' | 'bad';
+export type TasteFeedback = {
+  taste: Taste | null;
+  fingerprint: string;
+  at: string;
+  actor: string;
+};
+export type TopicCandidate = {
+  id: string;
+  title: string;
+  conflict: string;
+  url: string;
+  observedAt: string;
+  heat: string;
+  supportingUrl?: string;
+  tasteFeedback?: TasteFeedback;
+};
 export type Snapshot = Copy & {
+  tasteFeedback?: TasteFeedback;
+  tasteEvent?: { target: 'draft' | 'topic'; fingerprint: string; taste: Taste | null; topicId?: string };
+  topicCandidates?: TopicCandidate[];
   folder: string;
   images: ImageRef[];
   plan?: { fingerprint: string; hashes: string[] };
@@ -48,7 +68,10 @@ export type Action =
   | 'published'
   | 'failed'
   | 'reopen'
-  | 'verified';
+  | 'verified'
+  | 'feedback'
+  | 'setTopics'
+  | 'topicFeedback';
 export type RecordRow = Scope & {
   revision: number;
   at: string;
@@ -187,6 +210,58 @@ export function orderedImages(
   });
 }
 
+// Ratings refer to what the operator actually saw, not a mutable slot or revision.
+export function copyFingerprint(s: Snapshot) {
+  return sha(JSON.stringify({
+    title: s.title,
+    body: s.body,
+    tags: s.tags,
+    expected: s.expected,
+    images: s.images.map(({ id, digest }) => ({ id, digest })),
+  }));
+}
+
+export function tasteOf(input: unknown): Taste | null {
+  if (input === null) return null;
+  if (input === 'good' || input === 'bad') return input;
+  throw new DraftError('评价只能为喜欢、不喜欢或撤销');
+}
+
+export function topicCandidatesOf(input: unknown): TopicCandidate[] {
+  if (!Array.isArray(input) || !input.length || input.length > 12)
+    throw new DraftError('每组候选选题为 1 至 12 条');
+  const seen = new Set<string>();
+  return input.map(t => {
+    const title = field(t?.title, 80, '选题标题');
+    const conflict = field(t?.conflict, 300, '选题冲突');
+    const heat = field(t?.heat, 160, '观察热度');
+    if (/[\r\n]/.test(title)) throw new DraftError('选题标题须为一行');
+    const validUrl = (u: unknown): u is string =>
+      typeof u === 'string' && /^https:\/\/www\.nowcoder\.com\/(?:discuss\/[0-9]{1,24}|feed\/main\/detail\/[a-f0-9]{32})$/.test(u);
+    const url = t?.url;
+    const supportingUrl = t?.supportingUrl;
+    if (!validUrl(url) || (supportingUrl != null && (!validUrl(supportingUrl) || supportingUrl === url)))
+      throw new DraftError('选题须使用已核实的牛客公开原帖链接（不含参数）');
+    const observedAt = t?.observedAt;
+    if (typeof observedAt !== 'string' ||
+        !/^20\d\d-\d\d-\d\d(?:T\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d))?$/.test(observedAt) ||
+        !Number.isFinite(Date.parse(observedAt)))
+      throw new DraftError('请记录实际观察日期或带时区的时间');
+    dayKey(observedAt.slice(0, 10));
+    const id = sha(JSON.stringify({ title, conflict, url, supportingUrl }));
+    if (seen.has(id)) throw new DraftError('请去掉重复的候选选题');
+    seen.add(id);
+    // Never accept externally supplied id, rating or actor information.
+    return { id, title, conflict, url, observedAt, heat, ...(supportingUrl ? { supportingUrl } : {}) };
+  });
+}
+
+function publicTaste(f: TasteFeedback | undefined, fingerprint: string) {
+  return f?.fingerprint === fingerprint && f.taste
+    ? { taste: f.taste, at: f.at, fingerprint, actor: maskPhone(f.actor) }
+    : null;
+}
+
 export function publicRow(row: RecordRow) {
   const { snapshot: s, ...meta } = row;
   return {
@@ -202,6 +277,11 @@ export function publicRow(row: RecordRow) {
     ),
     title: s.title,
     body: s.body,
+    tasteFeedback: publicTaste(s.tasteFeedback, copyFingerprint(s)),
+    topicCandidates: (s.topicCandidates || []).map(t => ({
+      ...t,
+      tasteFeedback: publicTaste(t.tasteFeedback, t.id),
+    })),
     tags: s.tags,
     sources: s.sources,
     completeArticle: s.completeArticle,

@@ -126,4 +126,37 @@ const database = process.env.XHS_TEST_DATABASE || 'xhs_fixture';
     assert.strictEqual(last.items[0].slot, 21);
     assert.strictEqual((await api('list', { day: '2026-12-20' })).items.length, 0);
   });
+  it('真实JSON快照回读：喜好、改评、撤销在新服务实例仍可审计，不改正文和发布状态', async () => {
+    const rowScope = { day: '2026-12-26', channel: 'traffic', slot: 1 };
+    const { api } = fixture(store);
+    const initial = await api('command', {
+      ...content, ...rowScope, action:'save', revision:0, imageIds: [],
+    });
+    const good = await api('command', {
+      ...rowScope, action:'feedback', revision:initial.revision, taste:'good',
+    });
+    const bad = await api('command', {
+      ...rowScope, action:'feedback', revision:good.revision, taste:'bad',
+    });
+    const topics = await api('command', {
+      ...rowScope, action:'setTopics', revision:bad.revision,
+      topics:[{title:'本地候选',conflict:'模拟冲突',url:'https://www.nowcoder.com/discuss/12345',observedAt:'2026-12-25',heat:'无实测'}],
+    });
+    const id = topics.topicCandidates[0].id;
+    const rated = await api('command', { ...rowScope, action:'topicFeedback', revision:topics.revision, topicId:id,taste:'good' });
+    const reloaded = await fixture(store).api('detail', rowScope);
+    assert.strictEqual(reloaded.title, initial.title);
+    assert.strictEqual(reloaded.status, initial.status);
+    assert.strictEqual(reloaded.tasteFeedback.taste,'bad');
+    assert.strictEqual(reloaded.topicCandidates[0].tasteFeedback.taste,'good');
+    assert.strictEqual(reloaded.history[0].topicId,id);
+    assert.strictEqual(reloaded.history[0].tasteFingerprint,id);
+    assert.strictEqual(reloaded.history[0].taste,'good');
+    const cleared = await api('command',{ ...rowScope, action:'topicFeedback', revision:rated.revision, topicId:id,taste:null });
+    assert.strictEqual(cleared.topicCandidates[0].tasteFeedback,null);
+    assert.strictEqual(cleared.history[0].tasteTarget,'topic');
+    assert.strictEqual(cleared.history[0].taste,null);
+    assert.strictEqual(cleared.history[0].topicId,id);
+    assert.deepStrictEqual(cleared.history.filter(h=>h.action==='feedback').map(h=>h.taste),['bad','good']);
+  });
 });

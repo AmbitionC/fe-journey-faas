@@ -8,6 +8,9 @@ import { editionOf } from './edition';
 import {
   Action,
   copyOf,
+  copyFingerprint,
+  tasteOf,
+  topicCandidatesOf,
   DraftError,
   Failure,
   failureLabels,
@@ -323,6 +326,56 @@ export class XhsDraftService {
       }
     }
     if (input.revision !== (old?.revision ?? 0)) throw stale();
+    // Taste annotations are admin-only via the existing HTTP guard. They do not
+    // reopen a published edition, approve it, verify assets, or change its copy.
+    if (action === 'feedback') {
+      if (!current?.title || !current.body)
+        throw new DraftError('请先保存标题和正文', 404);
+      const taste = tasteOf(input.taste);
+      const fingerprint = copyFingerprint(current);
+      const previous = current.tasteFeedback;
+      if (previous?.fingerprint === fingerprint && previous.taste === taste)
+        return this.detailOf(old);
+      if (!taste && (!previous || previous.fingerprint !== fingerprint))
+        return this.detailOf(old);
+      const at = new Date().toISOString();
+      return this.detailOf(await this.append(scope, old, actor, action, {
+        ...current, tasteFeedback: { taste, fingerprint, at, actor },
+        tasteEvent: { target: 'draft', fingerprint, taste },
+      }, at));
+    }
+    if (action === 'setTopics' || action === 'topicFeedback') {
+      if (scope.channel !== 'traffic' || scope.slot !== 1)
+        throw new DraftError('候选选题仅归入流量帖第 1 篇');
+      if (!current) throw new DraftError('请先选择已有流量稿批次', 404);
+      const previous = current.topicCandidates || [];
+      if (action === 'setTopics') {
+        const topics = [...previous];
+        for (const next of topicCandidatesOf(input.topics)) {
+          const i = topics.findIndex(t => t.id === next.id);
+          if (i < 0) topics.push(next);
+          // Rated candidates retain their original source observation and audit.
+          else if (!topics[i].tasteFeedback) topics[i] = next;
+        }
+        if (topics.length > 12) throw new DraftError('该批次最多保留 12 条候选选题');
+        if (JSON.stringify(topics) === JSON.stringify(previous)) return this.detailOf(old);
+        return this.detailOf(await this.append(scope, old, actor, action, {
+          ...current, topicCandidates: topics,
+        }));
+      }
+      const taste = tasteOf(input.taste);
+      const selected = previous.find(t => t.id === input.topicId);
+      if (!selected) throw new DraftError('候选选题不存在，请重新载入', 404);
+      if ((selected.tasteFeedback?.taste ?? null) === taste) return this.detailOf(old);
+      const at = new Date().toISOString();
+      const topics = previous.map(t => t.id === selected.id
+        ? { ...t, tasteFeedback: { taste, fingerprint: t.id, at, actor } }
+        : t);
+      return this.detailOf(await this.append(scope, old, actor, action, {
+        ...current, topicCandidates: topics,
+        tasteEvent: { target: 'topic', fingerprint: selected.id, taste, topicId: selected.id },
+      }, at));
+    }
     if (action === 'failed') {
       if (
         current?.manual ||

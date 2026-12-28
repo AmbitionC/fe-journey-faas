@@ -63,7 +63,11 @@ export class XhsDraftStore {
     return this.execute(
       `SELECT revision, actor, recorded_at AS at, action_name AS action,
               CASE WHEN action_name='review' THEN snapshot->>'$.reviewed.note' END AS note,
-              CASE WHEN action_name='failed' THEN snapshot->>'$.failure' END AS failure
+              CASE WHEN action_name='failed' THEN snapshot->>'$.failure' END AS failure,
+              CASE WHEN action_name IN ('feedback','topicFeedback') THEN snapshot->>'$.tasteEvent.target' END AS tasteTarget,
+              CASE WHEN action_name IN ('feedback','topicFeedback') THEN NULLIF(snapshot->>'$.tasteEvent.taste','null') END AS taste,
+              CASE WHEN action_name IN ('feedback','topicFeedback') THEN snapshot->>'$.tasteEvent.fingerprint' END AS tasteFingerprint,
+              CASE WHEN action_name='topicFeedback' THEN snapshot->>'$.tasteEvent.topicId' END AS topicId
        FROM xhs_draft_revision WHERE ${whereSlot} AND revision<=? ORDER BY revision DESC LIMIT 50`,
       [...args(scope), revision]
     );
