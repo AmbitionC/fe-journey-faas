@@ -18,6 +18,9 @@ export interface Edition {
       presentation?: { style: 'editorial-v1' | 'direct-v2'; introHash: string; discussionHash?: string };
     };
     discussion?: { count: number; observedAt: string; hash: string };
+    selection?:
+      | { kind: 'own-history-v1'; views: number; observedAt: string; receiptHash: string; rankingHash: string }
+      | { kind: 'trend-board-v1'; rank: number; hotness: number; observedAt: string; receiptHash: string; rankingHash: string };
   };
 }
 
@@ -86,30 +89,57 @@ export function editionOf(raw: any, copy: Copy, scope: Scope): Edition {
     sourceHash: p.sourceHash,
   };
   if (scope.channel === 'traffic') {
-    const d = p.discussion;
-    if (
-      p.interview ||
-      !hash(d?.hash) ||
-      !Number.isSafeInteger(d.count) ||
-      d.count < 15 ||
-      !(
-        instant(p.published) <= instant(d.observedAt) &&
-        instant(d.observedAt) <= instant(p.checkedAt)
+    // A prepared selection has its own evidence type; it is never a weaker
+    // discussion snapshot. The private host must verify immutable source bytes.
+    if (Object.prototype.hasOwnProperty.call(p, 'selection')) {
+      const s = p.selection;
+      if (!s || typeof s !== 'object' || Array.isArray(s)) throw invalid();
+      const own = s.kind === 'own-history-v1';
+      const trend = s.kind === 'trend-board-v1';
+      const expected = ['kind', 'observedAt', 'receiptHash', 'rankingHash', ...(own ? ['views'] : ['rank', 'hotness'])].sort();
+      const selectedDay = new Date(instant(p.checkedAt) + 8 * 3600000).toISOString().slice(0, 10);
+      const days = (Date.parse(scope.day) - Date.parse(selectedDay)) / 86400000;
+      if (
+        JSON.stringify(Object.keys(p).sort()) !== JSON.stringify(['checkedAt', 'published', 'selection', 'sourceHash', 'url']) ||
+        (!own && !trend) ||
+        JSON.stringify(Object.keys(s).sort()) !== JSON.stringify(expected) ||
+        !hash(s.receiptHash) || !hash(s.rankingHash) ||
+        !(instant(p.published) <= instant(s.observedAt) && instant(s.observedAt) <= instant(p.checkedAt)) ||
+        instant(p.checkedAt) - instant(s.observedAt) > 86400000 ||
+        !Number.isInteger(days) || days < 0 || days > 7 ||
+        (own && (!Number.isSafeInteger(s.views) || s.views < 1000)) ||
+        (trend && (p.sourceHash !== s.receiptHash || !Number.isSafeInteger(s.rank) || s.rank < 1 || s.rank > 1000 ||
+          !Number.isSafeInteger(s.hotness) || s.hotness < 1))
+      ) throw invalid();
+      source.selection = own
+        ? { kind: 'own-history-v1', views: s.views, observedAt: s.observedAt, receiptHash: s.receiptHash, rankingHash: s.rankingHash }
+        : { kind: 'trend-board-v1', rank: s.rank, hotness: s.hotness, observedAt: s.observedAt, receiptHash: s.receiptHash, rankingHash: s.rankingHash };
+    } else {
+      const d = p.discussion;
+      if (
+        p.interview ||
+        !hash(d?.hash) ||
+        !Number.isSafeInteger(d.count) ||
+        d.count < 15 ||
+        !(
+          instant(p.published) <= instant(d.observedAt) &&
+          instant(d.observedAt) <= instant(p.checkedAt)
+        )
       )
-    )
-      throw invalid();
-    source.discussion = {
-      count: d.count,
-      observedAt: d.observedAt,
-      hash: d.hash,
-    };
+        throw invalid();
+      source.discussion = {
+        count: d.count,
+        observedAt: d.observedAt,
+        hash: d.hash,
+      };
+    }
   } else {
     const item = p.interview;
     const company = field(item?.company, 20, '公司');
     const role = field(item?.role, 20, '岗位');
     const round = field(item?.round, 20, '轮次');
     const anchors = item.anchors;
-    if (p.discussion || !Array.isArray(anchors) || !anchors.length || anchors.length > 50)
+    if (p.discussion || Object.prototype.hasOwnProperty.call(p, 'selection') || !Array.isArray(anchors) || !anchors.length || anchors.length > 50)
       throw invalid();
     const bodyLines = copy.body.split('\n');
     let lines: string[], presentation: NonNullable<NonNullable<Edition['source']['interview']>['presentation']> | undefined;
