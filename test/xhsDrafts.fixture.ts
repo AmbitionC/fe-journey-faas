@@ -47,6 +47,12 @@ export function memoryStore() {
         failure: r.snapshot.failure,
         note: r.snapshot.reviewed?.note,
         at: r.at,
+        ...(['feedback','topicFeedback'].includes(r.action) && r.snapshot.tasteEvent ? {
+          tasteTarget: r.snapshot.tasteEvent.target,
+          taste: r.snapshot.tasteEvent.taste,
+          tasteFingerprint: r.snapshot.tasteEvent.fingerprint,
+          topicId: r.snapshot.tasteEvent.topicId,
+        } : {}),
       })),
     append: async (row: RecordRow) => {
       if (versions(row).length + 1 !== row.revision) throw stale();
