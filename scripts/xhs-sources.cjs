@@ -87,7 +87,82 @@ async function archive(file, root, hash) {
   }
 }
 
-async function snapshot(row, home) {
+const scopedDay = value => /^20\d\d-\d\d-\d\d$/.test(value || '') && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+const beijingDay = value => new Date(Date.parse(value) + 8 * 3600000).toISOString().slice(0, 10);
+const canonical = url => typeof url === 'string' && /^https:\/\/www\.nowcoder\.com\/(?:discuss\/\d{1,24}|feed\/main\/detail\/[a-f0-9]{32})$/.test(url);
+function selectionTime(published, observedAt, checkedAt, evidenceDay, day) {
+  const p = Date.parse(published), o = Date.parse(observedAt), c = Date.parse(checkedAt);
+  return Number.isFinite(p) && p <= o && o <= c && c <= Date.now() &&
+    c - o <= 86400000 && beijingDay(checkedAt) === evidenceDay &&
+    Date.parse(day) >= Date.parse(evidenceDay) && Date.parse(day) - Date.parse(evidenceDay) <= 7 * 86400000;
+}
+async function selectionSnapshot(row, home, day) {
+  const type = row.selectionType, own = type === 'own-history-v1';
+  check(row.channel === 'traffic' && (own || type === 'trend-board-v1') &&
+    scopedDay(row.evidenceDay) && scopedDay(day) && row.day === day &&
+    !row.comments && !row.commentsHash && canonical(row.url), 'selection');
+  // Only the existing weekly private evidence hierarchy and original publisher
+  // archive are read. The catalogue cannot authorize arbitrary files or URLs.
+  const root = path.join(home, 'Documents/Codex', row.evidenceDay, 'XHS-Week');
+  const receiptPath = path.join(root, day, 'source-receipt.private.json');
+  const rankingPath = path.join(root, own ? 'own-metrics.json' : 'hot-current.json');
+  check(row.selectionReceipt === receiptPath && row.ranking === rankingPath, 'selection');
+  const receipt = await archive(receiptPath, root, row.selectionHash);
+  const ranking = await archive(rankingPath, root, row.rankingHash);
+  check(receipt.url === row.url && Array.isArray(ranking.rows) &&
+    Number.isSafeInteger(receipt.rank) && receipt.rank >= 1 &&
+    ranking.rows.filter(v => v.url === row.url).length === 1, 'selection');
+  // The own-history rank is a private shortlist rank, not platform feed order.
+  // For a trend board, however, the rank must be the original list position.
+  const item = own ? ranking.rows.find(v => v.url === row.url) : ranking.rows[receipt.rank - 1];
+  check(item?.url === row.url && (!own ? receipt.rank <= 1000 : true), 'selection');
+  let doc, published, observedAt, checkedAt, selection;
+  if (own) {
+    const ownRoot = path.join(home, '.data-collector/nowcoder-articles');
+    check(receipt.type === 'own-public-post' &&
+      receipt.sourceReceipt === row.source && receipt.sourceSha === row.sourceHash &&
+      [rankingPath, path.basename(rankingPath)].includes(receipt.rankingFile) && receipt.rankingSha === row.rankingHash &&
+      /^article-[^/]+\.json$/.test(path.basename(row.source)), 'selection');
+    const entry = await archive(row.source, ownRoot, row.sourceHash), r = entry.receipt;
+    check(entry.status === 'published' && entry.browser === 'chrome' &&
+      typeof entry.accountId === 'string' && entry.accountId.length > 0 &&
+      String(entry.preview?.identity?.userId) === entry.accountId &&
+      String(r?.accountId) === entry.accountId &&
+      entry.contentHash && entry.preview?.contentHash === entry.contentHash &&
+      typeof entry.title === 'string' && entry.title && typeof entry.body === 'string' && entry.body &&
+      r?.url === row.url && r.title === entry.title && r.body === entry.body &&
+      item.titleMatches === true && receipt.titleMatches === true &&
+      item.title === entry.title && item.receiptTitle === entry.title &&
+      Number.isSafeInteger(item.views) && item.views >= 1000 && item.views === receipt.views &&
+      Number.isSafeInteger(item.createdAt) && item.createdAt > 0 &&
+      item.createdAt <= Date.parse(r.observedAt) && Date.parse(r.observedAt) <= Date.parse(ranking.observedAt) &&
+      receipt.observedAt === ranking.observedAt, 'selection');
+    published = new Date(item.createdAt).toISOString();
+    observedAt = checkedAt = receipt.observedAt;
+    doc = { title: entry.title, text: entry.body };
+    selection = { kind: type, views: item.views, observedAt, receiptHash: row.selectionHash, rankingHash: row.rankingHash };
+  } else {
+    check(receipt.type === 'public-hotlist-topic' &&
+      row.source === receiptPath && row.sourceHash === row.selectionHash &&
+      receipt.listSha256 === row.rankingHash &&
+      receipt.listObservedAt === ranking.observedAt &&
+      receipt.rawTitleMatchesHotList === true &&
+      typeof receipt.title === 'string' && receipt.title && item.title === receipt.title &&
+      typeof receipt.rawVisibleText === 'string' && receipt.rawVisibleText.trim() &&
+      Number.isSafeInteger(item.hot) && item.hot >= 1 && receipt.heat === item.hot &&
+      Number.isSafeInteger(receipt.createdAt) && receipt.createdAt > 0 &&
+      (item.createdAt == null || item.createdAt === receipt.createdAt), 'selection');
+    published = new Date(receipt.createdAt).toISOString();
+    observedAt = receipt.listObservedAt; checkedAt = receipt.observedAt;
+    doc = { title: receipt.title, text: receipt.rawVisibleText };
+    selection = { kind: type, rank: receipt.rank, hotness: item.hot, observedAt, receiptHash: row.selectionHash, rankingHash: row.rankingHash };
+  }
+  check(selectionTime(published, observedAt, checkedAt, row.evidenceDay, day), 'selection');
+  return { doc, source: { url: row.url, sourceHash: row.sourceHash, published, checkedAt, selection } };
+}
+
+async function snapshot(row, home, day) {
+  if (row.selectionType != null) return selectionSnapshot(row, home, day);
   const interview = row.channel === 'interview';
   const root = path.join(
     home,
@@ -172,7 +247,7 @@ async function candidates(directory, channel, day) {
     }
   }
   return catalog.rows.filter(
-    r => r.channel === channel && !used.has(r.url) && !used.has(r.sourceHash)
+    r => r.channel === channel && (r.selectionType == null || r.day === day) && !used.has(r.url) && !used.has(r.sourceHash)
   );
 }
 
@@ -180,7 +255,7 @@ async function choose(directory, channel, day, home, requested) {
   const rows = await candidates(directory, channel, day);
   const row = requested ? rows.find(r => r.sourceHash === requested) : rows[0];
   check(row, requested ? 'unapproved_source' : 'source_exhausted');
-  const data = await snapshot(row, home);
+  const data = await snapshot(row, home, day);
   return { row, ...data };
 }
 
@@ -197,7 +272,16 @@ function brief({ row, doc, items, source }) {
     published: source.published,
     ...(items
       ? { copyPolicy: 'direct-v2', company: row.company, role: row.role, round: row.round, items: items.map(summary) }
-      : {
+      : source.selection
+        ? {
+          post: summary(doc.text),
+          selectionType: source.selection.kind,
+          observedAt: source.selection.observedAt,
+          ...(source.selection.kind === 'own-history-v1'
+            ? { views: source.selection.views }
+            : { rank: source.selection.rank, hotness: source.selection.hotness, evidenceLimit: '榜单是选题依据，不是评论摘要或当天仍在榜的证明' }),
+        }
+        : {
           post: summary(doc.text),
           discussionCount: source.discussion.count,
           observedAt: source.discussion.observedAt,
