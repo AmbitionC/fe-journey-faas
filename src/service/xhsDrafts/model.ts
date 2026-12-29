@@ -36,6 +36,7 @@ export type TasteFeedback = {
   fingerprint: string;
   at: string;
   actor: string;
+  reason?: string;
 };
 export type TopicCandidate = {
   id: string;
@@ -49,7 +50,7 @@ export type TopicCandidate = {
 };
 export type Snapshot = Copy & {
   tasteFeedback?: TasteFeedback;
-  tasteEvent?: { target: 'draft' | 'topic'; fingerprint: string; taste: Taste | null; topicId?: string };
+  tasteEvent?: { target: 'draft' | 'topic'; fingerprint: string; taste: Taste | null; topicId?: string; reason?: string };
   topicCandidates?: TopicCandidate[];
   folder: string;
   images: ImageRef[];
@@ -227,6 +228,13 @@ export function tasteOf(input: unknown): Taste | null {
   throw new DraftError('评价只能为喜欢、不喜欢或撤销');
 }
 
+// Private taste note: only a bad rating can carry a reason. Empty is valid.
+export function tasteReasonOf(taste: Taste | null, input: unknown) {
+  if (input == null || (typeof input === 'string' && !input.trim())) return undefined;
+  if (taste !== 'bad') throw new DraftError('仅不喜欢评价可填写理由');
+  return field(input, 300, '不喜欢理由');
+}
+
 export function topicCandidatesOf(input: unknown): TopicCandidate[] {
   if (!Array.isArray(input) || !input.length || input.length > 12)
     throw new DraftError('每组候选选题为 1 至 12 条');
@@ -258,7 +266,7 @@ export function topicCandidatesOf(input: unknown): TopicCandidate[] {
 
 function publicTaste(f: TasteFeedback | undefined, fingerprint: string) {
   return f?.fingerprint === fingerprint && f.taste
-    ? { taste: f.taste, at: f.at, fingerprint, actor: maskPhone(f.actor) }
+    ? { taste: f.taste, at: f.at, fingerprint, actor: maskPhone(f.actor), ...(f.taste === 'bad' && f.reason ? { reason: f.reason } : {}) }
     : null;
 }
 

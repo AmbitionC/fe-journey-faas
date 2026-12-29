@@ -171,22 +171,26 @@ if (process.env.GITHUB_ACTIONS === 'true' && !socketPath && !ciFixture)
       ...rowScope, action:'feedback', revision:initial.revision, taste:'good',
     });
     const bad = await api('command', {
-      ...rowScope, action:'feedback', revision:good.revision, taste:'bad',
+      ...rowScope, action:'feedback', revision:good.revision, taste:'bad', reason:'不够具体',
     });
     const topics = await api('command', {
       ...rowScope, action:'setTopics', revision:bad.revision,
       topics:[{title:'本地候选',conflict:'模拟冲突',url:'https://www.nowcoder.com/discuss/12345',observedAt:'2026-12-25',heat:'无实测'}],
     });
     const id = topics.topicCandidates[0].id;
-    const rated = await api('command', { ...rowScope, action:'topicFeedback', revision:topics.revision, topicId:id,taste:'good' });
+    const rated = await api('command', { ...rowScope, action:'topicFeedback', revision:topics.revision, topicId:id,taste:'bad',reason:'话题不匹配' });
     const reloaded = await fixture(store).api('detail', rowScope);
     assert.strictEqual(reloaded.title, initial.title);
     assert.strictEqual(reloaded.status, initial.status);
     assert.strictEqual(reloaded.tasteFeedback.taste,'bad');
-    assert.strictEqual(reloaded.topicCandidates[0].tasteFeedback.taste,'good');
+    assert.strictEqual(reloaded.tasteFeedback.reason,'不够具体');
+    assert.strictEqual(reloaded.history.find(h=>h.action==='feedback').tasteReason,'不够具体');
+    assert.strictEqual(reloaded.topicCandidates[0].tasteFeedback.taste,'bad');
+    assert.strictEqual(reloaded.topicCandidates[0].tasteFeedback.reason,'话题不匹配');
     assert.strictEqual(reloaded.history[0].topicId,id);
     assert.strictEqual(reloaded.history[0].tasteFingerprint,id);
-    assert.strictEqual(reloaded.history[0].taste,'good');
+    assert.strictEqual(reloaded.history[0].taste,'bad');
+    assert.strictEqual(reloaded.history[0].tasteReason,'话题不匹配');
     const cleared = await api('command',{ ...rowScope, action:'topicFeedback', revision:rated.revision, topicId:id,taste:null });
     assert.strictEqual(cleared.topicCandidates[0].tasteFeedback,null);
     assert.strictEqual(cleared.history[0].tasteTarget,'topic');

@@ -93,6 +93,28 @@ describe('小红书人工喜好与候选池（与发布独立）', () => {
     assert.strictEqual(result.topicCandidates[0].observedAt,observedAt);
     assert.strictEqual(result.topicCandidates[0].supportingUrl,supportingUrl);
   });
+  it('不喜欢理由可选，附着内容指纹；改理由留下事件，撤销不丢审计', async () => {
+    const {service,memory}=fixture(); const d:any=await service.command(traffic,'admin');
+    const bad:any=await service.command({...traffic,revision:d.revision,action:'feedback',taste:'bad',reason:'标题太像模板'},'admin');
+    assert.strictEqual(bad.tasteFeedback.reason,'标题太像模板');
+    const again:any=await service.command({...traffic,revision:bad.revision,action:'feedback',taste:'bad',reason:'标题太像模板'},'admin');
+    assert.strictEqual(again.revision,bad.revision);
+    const changed:any=await service.command({...traffic,revision:bad.revision,action:'feedback',taste:'bad',reason:'开头缺具体冲突'},'admin');
+    assert.strictEqual(changed.tasteFeedback.fingerprint,bad.tasteFeedback.fingerprint);
+    assert.strictEqual(changed.tasteFeedback.reason,'开头缺具体冲突');
+    assert.strictEqual(changed.history[0].tasteReason,'开头缺具体冲突');
+    await assert.rejects(service.command({...traffic,revision:changed.revision,action:'feedback',taste:'good',reason:'不允许给喜欢附不喜欢理由'},'admin'),{status:400});
+    const none:any=await service.command({...traffic,revision:changed.revision,action:'feedback',taste:null},'admin');
+    assert.strictEqual(none.tasteFeedback,null); assert.strictEqual(none.history[1].tasteReason,'开头缺具体冲突');
+    const set:any=await service.command({...traffic,revision:none.revision,action:'setTopics',topics:[topic]},'admin');
+    const topicId=set.topicCandidates[0].id;
+    const disliked:any=await service.command({...traffic,revision:set.revision,action:'topicFeedback',topicId,taste:'bad',reason:'选题与求职太远'},'admin');
+    assert.strictEqual(disliked.topicCandidates[0].tasteFeedback.reason,'选题与求职太远');
+    const empty:any=await service.command({...traffic,revision:disliked.revision,action:'topicFeedback',topicId,taste:'bad',reason:''},'admin');
+    assert.strictEqual(empty.topicCandidates[0].tasteFeedback.reason,undefined);
+    assert.strictEqual(empty.history[1].tasteReason,'选题与求职太远');
+    assert.strictEqual(memory.all[0].snapshot.publishedAt,undefined);
+  });
   it('短时写入授权禁止全部人工反馈/候选动作及跨日访问',async()=>{
     const map=new Map<string,string>();
     const redis:any={set:async(k,v)=>map.set(k,v),get:async k=>map.get(k)};

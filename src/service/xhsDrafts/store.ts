@@ -67,7 +67,8 @@ export class XhsDraftStore {
               CASE WHEN action_name IN ('feedback','topicFeedback') THEN snapshot->>'$.tasteEvent.target' END AS tasteTarget,
               CASE WHEN action_name IN ('feedback','topicFeedback') THEN NULLIF(snapshot->>'$.tasteEvent.taste','null') END AS taste,
               CASE WHEN action_name IN ('feedback','topicFeedback') THEN snapshot->>'$.tasteEvent.fingerprint' END AS tasteFingerprint,
-              CASE WHEN action_name='topicFeedback' THEN snapshot->>'$.tasteEvent.topicId' END AS topicId
+              CASE WHEN action_name='topicFeedback' THEN snapshot->>'$.tasteEvent.topicId' END AS topicId,
+              CASE WHEN action_name IN ('feedback','topicFeedback') THEN snapshot->>'$.tasteEvent.reason' END AS tasteReason
        FROM xhs_draft_revision WHERE ${whereSlot} AND revision<=? ORDER BY revision DESC LIMIT 50`,
       [...args(scope), revision]
     );

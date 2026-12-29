@@ -10,6 +10,7 @@ import {
   copyOf,
   copyFingerprint,
   tasteOf,
+  tasteReasonOf,
   topicCandidatesOf,
   DraftError,
   Failure,
@@ -332,16 +333,17 @@ export class XhsDraftService {
       if (!current?.title || !current.body)
         throw new DraftError('请先保存标题和正文', 404);
       const taste = tasteOf(input.taste);
+      const reason = tasteReasonOf(taste, input.reason);
       const fingerprint = copyFingerprint(current);
       const previous = current.tasteFeedback;
-      if (previous?.fingerprint === fingerprint && previous.taste === taste)
+      if (previous?.fingerprint === fingerprint && previous.taste === taste && previous.reason === reason)
         return this.detailOf(old);
       if (!taste && (!previous || previous.fingerprint !== fingerprint))
         return this.detailOf(old);
       const at = new Date().toISOString();
       return this.detailOf(await this.append(scope, old, actor, action, {
-        ...current, tasteFeedback: { taste, fingerprint, at, actor },
-        tasteEvent: { target: 'draft', fingerprint, taste },
+        ...current, tasteFeedback: { taste, fingerprint, at, actor, ...(reason ? { reason } : {}) },
+        tasteEvent: { target: 'draft', fingerprint, taste, ...(reason ? { reason } : {}) },
       }, at));
     }
     if (action === 'setTopics' || action === 'topicFeedback') {
@@ -364,16 +366,17 @@ export class XhsDraftService {
         }));
       }
       const taste = tasteOf(input.taste);
+      const reason = tasteReasonOf(taste, input.reason);
       const selected = previous.find(t => t.id === input.topicId);
       if (!selected) throw new DraftError('候选选题不存在，请重新载入', 404);
-      if ((selected.tasteFeedback?.taste ?? null) === taste) return this.detailOf(old);
+      if ((selected.tasteFeedback?.taste ?? null) === taste && selected.tasteFeedback?.reason === reason) return this.detailOf(old);
       const at = new Date().toISOString();
       const topics = previous.map(t => t.id === selected.id
-        ? { ...t, tasteFeedback: { taste, fingerprint: t.id, at, actor } }
+        ? { ...t, tasteFeedback: { taste, fingerprint: t.id, at, actor, ...(reason ? { reason } : {}) } }
         : t);
       return this.detailOf(await this.append(scope, old, actor, action, {
         ...current, topicCandidates: topics,
-        tasteEvent: { target: 'topic', fingerprint: selected.id, taste, topicId: selected.id },
+        tasteEvent: { target: 'topic', fingerprint: selected.id, taste, topicId: selected.id, ...(reason ? { reason } : {}) },
       }, at));
     }
     if (action === 'failed') {
