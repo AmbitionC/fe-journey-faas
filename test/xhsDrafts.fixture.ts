@@ -52,6 +52,7 @@ export function memoryStore() {
           taste: r.snapshot.tasteEvent.taste,
           tasteFingerprint: r.snapshot.tasteEvent.fingerprint,
           topicId: r.snapshot.tasteEvent.topicId,
+          tasteReason: r.snapshot.tasteEvent.reason,
         } : {}),
       })),
     append: async (row: RecordRow) => {
