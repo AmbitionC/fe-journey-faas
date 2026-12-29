@@ -14,6 +14,7 @@ import { CaptchaService } from '../service/auth/captcha';
 import { UserService } from '../service/user';
 import { EntitlementService } from '../service/entitlement';
 import { InvestDbService } from '../service/invest/db';
+import { isLightUserId } from '../common/wxAccount';
 import { R } from '../common/base.error.utils';
 import { recordSignupSource } from '../common/signupSite';
 import { ReferralService } from '../service/referral';
@@ -178,6 +179,8 @@ export class UserHTTPService {
     const uid = await this.resolveUserId(userId);
     if (!uid) throw R.unauthorizedError('未登录或登录已过期');
     const res = await this.userService.getUserById(uid);
+    // 小程序据此决定要不要显示「绑定手机号」：微信轻账号（wx_ 开头）还没绑，其余都是手机号账号
+    if (res?.success && res.data) res.data.phoneBound = !isLightUserId(uid);
     return res;
   }
 
