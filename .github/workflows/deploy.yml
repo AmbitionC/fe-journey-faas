@@ -12,6 +12,9 @@ on:
 # 因此两个 job 都需要暴露全部环境变量名（缺的 secret 解析为空串，不阻断部署）。
 env:
   # fe-journey Web 函数
+  # 可选：自建 Judge0 地址由仓库变量提供，托管版仅需配置密钥。
+  JUDGE0_API_URL: ${{ vars.JUDGE0_API_URL }}
+  JUDGE0_API_KEY: ${{ secrets.JUDGE0_API_KEY }}
   LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
   LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
   LLM_MODEL: ${{ secrets.LLM_MODEL }}
