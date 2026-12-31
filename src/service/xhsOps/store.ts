@@ -5,12 +5,14 @@ import { nanoid } from 'nanoid';
 import {
   XhsChannel,
   XhsPost,
+  XhsPostImage,
   XhsPostStatus,
   XhsSlide,
   XhsSourceType,
   XhsTopic,
   XhsTopicStatus,
   cleanAltTitles,
+  cleanImages,
   cleanTags,
   normalizeChannel,
   normalizePostStatus,
@@ -62,10 +64,12 @@ function mapPost(row: any): XhsPost {
     id: String(row.id),
     channel: normalizeChannel(row.channel),
     status: normalizePostStatus(row.status),
+    style: String(row.style || ''),
     title: String(row.title || ''),
     altTitles: parseJson<string[]>(row.alt_titles, []),
     body: String(row.body || ''),
     tags: parseJson<string[]>(row.tags, []),
+    images: cleanImages(parseJson<XhsPostImage[]>(row.images, [])),
     slides: parseJson<XhsSlide[]>(row.slides, []),
     sourceType: (row.source_type || 'manual') as XhsSourceType,
     sourceKey: row.source_key ? String(row.source_key) : null,
@@ -95,10 +99,12 @@ export interface SavePostInput {
   id?: string;
   channel: XhsChannel;
   status?: XhsPostStatus;
+  style?: string;
   title: string;
   altTitles?: string[];
   body: string;
   tags: string[];
+  images?: XhsPostImage[];
   slides: XhsSlide[];
   sourceType?: XhsSourceType;
   sourceKey?: string | null;
@@ -152,10 +158,12 @@ export class XhsOpsStore {
           id VARCHAR(36) PRIMARY KEY,
           channel VARCHAR(16) NOT NULL,
           status VARCHAR(16) NOT NULL DEFAULT 'draft',
+          style VARCHAR(40) NOT NULL DEFAULT '',
           title VARCHAR(60) NOT NULL,
           alt_titles JSON NOT NULL,
           body TEXT NOT NULL,
           tags JSON NOT NULL,
+          images LONGTEXT NULL,
           slides JSON NOT NULL,
           source_type VARCHAR(24) NOT NULL DEFAULT 'manual',
           source_key VARCHAR(160) NULL,
@@ -167,6 +175,23 @@ export class XhsOpsStore {
           KEY idx_status_updated (status, updated_at),
           KEY idx_source (source_type, source_key)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+        // 幂等补列：升级已有线上 xhs_ops_post 表，支持真实 OSS 配图数组与写作风格标签
+        for (const ddl of [
+          "ALTER TABLE xhs_ops_post ADD COLUMN style VARCHAR(40) NOT NULL DEFAULT '' AFTER status",
+          'ALTER TABLE xhs_ops_post ADD COLUMN images LONGTEXT NULL AFTER tags',
+        ]) {
+          try {
+            await this.q(ddl);
+          } catch (e: any) {
+            if (
+              e?.errno !== 1060 &&
+              !String(e?.message || '').includes('Duplicate column')
+            ) {
+              throw e;
+            }
+          }
+        }
       })().catch(err => {
         this.schemaReady = null;
         throw err;
@@ -388,23 +413,32 @@ export class XhsOpsStore {
       .slice(0, 60);
     const altTitles = cleanAltTitles(input.altTitles, title);
     const tags = cleanTags(input.tags);
+    const images = cleanImages(input.images);
     const slides = Array.isArray(input.slides) ? input.slides : [];
     const channel = normalizeChannel(input.channel);
+    const style = String(input.style || '')
+      .trim()
+      .slice(0, 40);
 
     if (input.id) {
       const existing = await this.getPost(input.id);
       if (existing) {
+        const nextImages =
+          input.images !== undefined ? images : existing.images;
+        const nextStyle = input.style !== undefined ? style : existing.style;
         await this.q(
           `UPDATE xhs_ops_post
-             SET channel = ?, title = ?, alt_titles = ?, body = ?, tags = ?, slides = ?,
+             SET channel = ?, style = ?, title = ?, alt_titles = ?, body = ?, tags = ?, images = ?, slides = ?,
                  publish_note = COALESCE(?, publish_note)
            WHERE id = ?`,
           [
             channel,
+            nextStyle,
             title,
             JSON.stringify(altTitles),
             String(input.body || ''),
             JSON.stringify(tags),
+            JSON.stringify(nextImages),
             JSON.stringify(slides),
             input.publishNote !== undefined
               ? String(input.publishNote).slice(0, 500)
@@ -420,16 +454,18 @@ export class XhsOpsStore {
     const status = normalizePostStatus(input.status || 'draft');
     await this.q(
       `INSERT INTO xhs_ops_post
-        (id, channel, status, title, alt_titles, body, tags, slides, source_type, source_key, source_meta, publish_note)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        (id, channel, status, style, title, alt_titles, body, tags, images, slides, source_type, source_key, source_meta, publish_note)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         id,
         channel,
         status,
+        style,
         title,
         JSON.stringify(altTitles),
         String(input.body || ''),
         JSON.stringify(tags),
+        JSON.stringify(images),
         JSON.stringify(slides),
         input.sourceType || 'manual',
         input.sourceKey || null,

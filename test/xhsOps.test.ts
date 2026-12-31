@@ -11,8 +11,8 @@ import {
   buildOpinionPostPrompt,
   normalizeGeneratedDraft,
 } from '../src/service/xhsOps/prompts';
-import { XhsOpsService } from '../src/service/xhsOps';
-import { XhsPost, XhsTopic } from '../src/service/xhsOps/types';
+import { XhsOpsService, scoreInterviewCandidate } from '../src/service/xhsOps';
+import { XhsPost, XhsTopic, cleanImages, dePangu } from '../src/service/xhsOps/types';
 
 describe('xhsOps V2', () => {
   describe('collector', () => {
@@ -104,8 +104,33 @@ describe('xhsOps V2', () => {
 
     it('builds anti-AI editorial prompts and deterministic fallback preserving all questions', () => {
       const p = buildInterviewPostPrompt(sampleArticle);
-      assert.ok(p.system.includes('6 类一眼 AI 禁区'));
+      assert.ok(p.system.includes('interview-ops-writing'));
       assert.ok(p.user.includes('阿里国际大模型应用开发一面'));
+      assert.strictEqual(dePangu('淘天 18 问「RAG 混合检索」'), '淘天18问RAG混合检索');
+      assert.strictEqual(
+        cleanImages([{ url: 'https://example.com/a.png', model: 'gpt-image-2' }, { url: 'invalid' }]).length,
+        1
+      );
+      assert.ok(
+        scoreInterviewCandidate({
+          articleKey: 'alibaba-ai-40',
+          title: '淘天Agent开发面经',
+          company: '淘天',
+          questions: Array.from({ length: 12 }, (_, i) => ({ question: `Kafka与Agent追问${i}` })),
+        }) >
+          scoreInterviewCandidate({
+            articleKey: 'small-ops-1',
+            title: '小厂运维实习',
+            company: '某小厂',
+            questions: [
+              { question: '你是哪边人老家在哪里？' },
+              { question: '为什么来杭州？' },
+              { question: '能实习多久？' },
+              { question: '最快到岗时间？' },
+              { question: '自我介绍' },
+            ],
+          })
+      );
 
       const fallback = buildFallbackInterviewPost(sampleArticle);
       assert.ok(fallback.slides.length >= 2);
@@ -220,10 +245,12 @@ describe('xhsOps V2', () => {
             id,
             channel: input.channel,
             status: input.status || 'draft',
+            style: input.style || '',
             title: input.title,
             altTitles: input.altTitles || [],
             body: input.body,
             tags: input.tags || [],
+            images: input.images || [],
             slides: input.slides || [],
             sourceType: input.sourceType || 'manual',
             sourceKey: input.sourceKey || null,

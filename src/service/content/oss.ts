@@ -145,7 +145,9 @@ export class OssService {
     const storedSize = Number(metadata?.res?.headers?.['content-length']);
     if (!Number.isSafeInteger(storedSize) || storedSize !== buf.length) {
       throw new Error(
-        `OSS ${objKey} 大小校验失败: 期望 ${buf.length} bytes，实际 ${String(storedSize)} bytes`
+        `OSS ${objKey} 大小校验失败: 期望 ${buf.length} bytes，实际 ${String(
+          storedSize
+        )} bytes`
       );
     }
     return objKey;
@@ -181,7 +183,9 @@ export class OssService {
     if (filename) {
       const encoded = encodeURIComponent(filename);
       options.response = {
-        'content-disposition': `attachment; filename="download${extOf(filename)}"; filename*=UTF-8''${encoded}`,
+        'content-disposition': `attachment; filename="download${extOf(
+          filename
+        )}"; filename*=UTF-8''${encoded}`,
       };
     }
     return this.client!.signatureUrl(objKey, options);
@@ -205,7 +209,9 @@ export class OssService {
     const storedSize = Number(metadata?.res?.headers?.['content-length']);
     if (!Number.isSafeInteger(storedSize) || storedSize !== buf.length) {
       throw new Error(
-        `OSS ${objKey} 大小校验失败: 期望 ${buf.length} bytes，实际 ${String(storedSize)} bytes`
+        `OSS ${objKey} 大小校验失败: 期望 ${buf.length} bytes，实际 ${String(
+          storedSize
+        )} bytes`
       );
     }
     return buf.length;
@@ -259,7 +265,9 @@ export class OssService {
   }
 
   /** 新版实战包不走内存缓存，单次 HEAD 最多等 3 秒，失败不影响其他模块。 */
-  async releaseMeta(key: string): Promise<{ sha256: string; size: number; type: string } | null> {
+  async releaseMeta(
+    key: string
+  ): Promise<{ sha256: string; size: number; type: string } | null> {
     this.assertClient();
     try {
       const data: any = await this.client!.head(key, { timeout: 3000 });
@@ -282,6 +290,32 @@ export class OssService {
       const metadata: any = await this.client!.getObjectMeta(objKey);
       const lm = metadata?.res?.headers?.['last-modified'] || '';
       return lm ? { lastModified: lm } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 读取 images/ 下的二进制图片内容（供管理后台 CORS 安全下载与 ZIP 打包） */
+  async getImageBuffer(
+    objKey: string
+  ): Promise<{ buffer: Buffer; contentType: string } | null> {
+    this.assertClient();
+    if (
+      typeof objKey !== 'string' ||
+      !objKey.startsWith('images/') ||
+      objKey.split('/').some(seg => seg === '..' || seg === '') ||
+      objKey.includes('\\')
+    ) {
+      throw new Error(`拒绝读取非 images/ 对象: ${String(objKey)}`);
+    }
+    try {
+      const result = await this.client!.get(objKey, { timeout: 15000 });
+      return {
+        buffer: Buffer.isBuffer(result.content)
+          ? result.content
+          : Buffer.from(result.content),
+        contentType: imageContentType(objKey),
+      };
     } catch {
       return null;
     }

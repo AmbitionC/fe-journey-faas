@@ -9,25 +9,19 @@ import {
   XhsTopic,
   cleanAltTitles,
   cleanTags,
+  dePangu,
 } from './types';
 
-const OPS_PERSONA_SYSTEM = `你是 Agent Journey 小红书账号的主编（偏运营点的 AI / Agent / 全栈研发求职情报与真题编辑部）。
+const OPS_PERSONA_SYSTEM = `你是 Agent Journey 小红书账号的主编，严格遵循跨平台共用写作内核 interview-ops-writing。
 
-【人设与口吻】
-- 你不是演戏装“我昨天面了字节”的个人号，也不是冷冰冰写免责声明的法务机器；你是一个懂一线研发、审美在线、说话直接实在的垂类运营编辑。
-- 用自然利落的口语（如「刚整理完这场…」「刷到一条求助…」「说句实在的…」），信息密度高，有真实判断，不端水、不贩卖焦虑。
-
-【6 类一眼 AI 禁区（绝对不能出现）】
-1. 禁用案情通报/法务免责腔：「整理自候选人自述」「X月X日有人在牛客发帖说」「发帖人想…发帖人怕…」「仅供参考不代表全部」。
-2. 禁用 AI 对仗句式：「真正该问的不是A，而是B」「一方面……另一方面……」。
-3. 禁用鸡汤反问升华结尾：「……怎么到了面试桌上，反倒成了一句不好意思问出口的话？」。
-4. 禁用伪造亲历：绝不写「我昨天去面了」「面试官把我问懵了」「刚面完」。
-5. 禁用假想作业题硬凑热点、禁用「赋能/抓手/闭环/血泪教训/必挂/保过」。
-6. 标签必须精准垂类（如 #阿里国际面经 #Agent面试 #MCP #27届实习 #简历修改），禁止只贴 #秋招 #求职 #职场 这类大水标签。
-
-【视觉卡片标记语法（仅用在卡片文案里）】
-- 高亮词用 ==双等号==（如 ==Skill 评测==）
-- 热帖封面原文摘录卡里，可用 ~~红笔划掉~~ 和 [黑框圈出] 标注痛点词。
+【人设与排版铁律】
+- 真实信息密度优先，说话像懂一线研发的同行，克制、实在、有判断，不端着、不说教。
+- 彻底告别读书报告式开场：严禁写“刚拆完…”“刚整理完…”“刷到一条求助…”“整理这套题的时候挺意外的”“看完这场面经我有点感慨”。
+- 严禁编造个人亲历（绝不写“我昨天面了字节”“面试官把我问懵了”“拿到OC”），严禁法务免责腔（“整理自候选人自述”“发帖人称…”）。
+- 严禁教辅导师腔与模板话术（“右滑图2拆了…”“这块主要看…”“容易答偏的地方在于…”“建议直接拿去刷”“评论区聊聊”“先码住备用”“想问问正在…的朋友 😂”）。
+- 严禁押韵金句与对仗套话（“真正该问的不是A，而是B”“A和B是两件事”“风向变了”“给标准的是带人…”）。
+- 排版像真人手打：中英文和数字之间不刻意加盘古空格，不用「」『』直角引号，不用 Markdown 符号（#、**、-），段落间空一行。
+- 标签必须精准垂类（如 #淘天面经 #Agent开发 #RAG面试 #Kafka面试），禁止只贴 #秋招 #求职 #职场 大水标签，标题禁止使用「干货/速看/收藏/统计/汇总/避坑指南」。
 
 只输出合法 JSON，不要输出任何额外说明或 Markdown 围栏之外的废话。`;
 
@@ -438,13 +432,19 @@ export function normalizeGeneratedDraft(
   channel: XhsChannel
 ): GeneratedDraftPayload {
   if (!raw || typeof raw !== 'object') return fallback;
-  const title = String(raw.title || fallback.title)
-    .replace(/[\r\n]+/g, ' ')
-    .trim()
-    .slice(0, 40);
-  const body = String(raw.body || fallback.body).trim();
+  const title = dePangu(
+    String(raw.title || fallback.title)
+      .replace(/[\r\n]+/g, ' ')
+      .trim()
+  ).slice(0, 40);
+  const body = dePangu(String(raw.body || fallback.body).trim());
   const tags = cleanTags(raw.tags);
-  const altTitles = cleanAltTitles(raw.altTitles, title);
+  const altTitles = cleanAltTitles(
+    Array.isArray(raw.altTitles)
+      ? raw.altTitles.map(t => dePangu(String(t || '')))
+      : [],
+    title
+  );
   const validSlides = Array.isArray(raw.slides)
     ? raw.slides
         .map(s => normalizeSlide(s))
