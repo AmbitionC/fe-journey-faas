@@ -1,6 +1,8 @@
 import { Inject, Provide } from '@midwayjs/core';
+import { nanoid } from 'nanoid';
 import { R } from '../../common/base.error.utils';
 import { AiProxyService } from '../ai/proxy';
+import { OssService } from '../content/oss';
 import { InterviewQuestionIndexService } from '../interview/questionIndex';
 import { fetchNowcoderHotTopics, stableSourceId, stripHtml } from './collector';
 import {
@@ -17,13 +19,59 @@ import {
   XhsChannel,
   XhsInterviewSummary,
   XhsPost,
+  XhsPostImage,
   XhsPostStatus,
+  XhsSlide,
+  XhsSourceType,
   XhsTopic,
   XhsTopicStatus,
   beijingDate,
   cleanAltTitles,
+  cleanImages,
   cleanTags,
+  dePangu,
+  normalizeChannel,
 } from './types';
+
+const OSS_PUBLIC_BASE = `https://${
+  process.env.OSS_BUCKET || 'font-end-journey-resources'
+}.${process.env.OSS_REGION || 'oss-cn-hangzhou'}.aliyuncs.com`;
+
+const TIER1_COMPANY_RE =
+  /(字节|bytedance|阿里|淘天|alibaba|腾讯|tencent|美团|meituan|快手|kuaishou|小红书|xiaohongshu|百度|baidu|京东|jd|华为|huawei|拼多多|pdd|米哈游|mihoyo|小米|xiaomi|网易|netease|蚂蚁|ant|deepseek|智谱|minimax|月之暗面|kimi|商汤|阶跃)/i;
+const HR_CHITCHAT_RE =
+  /(老家|哪边人|为什么来|最快到岗|能实习多久|职业发展规划|期望薪资|有什么想了解|反问|目前人在哪|还投了哪)/;
+
+/** 评估面经作为小红书选题的工程含金量：优先大厂、高技术题密度，降权纯 HR 寒暄水帖 */
+export function scoreInterviewCandidate(art: {
+  articleKey: string;
+  title: string;
+  company: string;
+  questions: { question: string }[];
+}): number {
+  const total = art.questions.length;
+  if (total < 4) return -100;
+  const techCount = art.questions.filter(
+    q => !HR_CHITCHAT_RE.test(q.question)
+  ).length;
+  const techRatio = techCount / total;
+  let score = 0;
+  if (TIER1_COMPANY_RE.test(`${art.company} ${art.title} ${art.articleKey}`)) {
+    score += 40;
+  }
+  if (
+    /(agent|ai|大模型|llm|rag|mcp|多智能体)/i.test(
+      `${art.title} ${art.articleKey}`
+    )
+  ) {
+    score += 20;
+  }
+  if (techCount >= 8 && total <= 22) score += 25;
+  else if (techCount >= 6) score += 10;
+  if (techRatio < 0.65) score -= 45;
+  score += Math.min(techCount, 18);
+  return score;
+}
 
 function buildFallbackOpinionPost(
   topic: Pick<XhsTopic, 'title' | 'excerpt' | 'heat'>,
@@ -160,6 +208,9 @@ export class XhsOpsService {
   @Inject()
   aiProxy: AiProxyService;
 
+  @Inject()
+  ossService: OssService;
+
   async overview() {
     const [counts, idx] = await Promise.all([
       this.store.overview(),
@@ -251,19 +302,28 @@ export class XhsOpsService {
       .toLowerCase();
     const limit = Math.min(Math.max(Number(query.limit) || 80, 1), 300);
 
-    // 默认按倒序展示（最新收录的常在数组末尾或大编号）并优先展示题目丰富、含 AI/Agent 的真题
-    const rows: XhsInterviewSummary[] = [];
-    for (const art of [...loaded.index].reverse()) {
+    // 默认按工程含金量（大厂 + 高技术题占比 + AI/Agent 相关）与新旧排序，避免低质 HR 寒暄面经排前面
+    const matched = [...loaded.index]
+      .reverse()
+      .filter(art => {
+        const used = usedMap.get(art.articleKey);
+        if (query.unusedOnly && used) return false;
+        if (company && !art.company.toLowerCase().includes(company))
+          return false;
+        if (kw) {
+          const hay = `${art.company} ${art.title} ${
+            art.articleKey
+          } ${art.questions.map(q => q.question).join(' ')}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => scoreInterviewCandidate(b) - scoreInterviewCandidate(a))
+      .slice(0, limit);
+
+    return matched.map(art => {
       const used = usedMap.get(art.articleKey);
-      if (query.unusedOnly && used) continue;
-      if (company && !art.company.toLowerCase().includes(company)) continue;
-      if (kw) {
-        const hay = `${art.company} ${art.title} ${
-          art.articleKey
-        } ${art.questions.map(q => q.question).join(' ')}`.toLowerCase();
-        if (!hay.includes(kw)) continue;
-      }
-      rows.push({
+      return {
         articleKey: art.articleKey,
         title: art.title,
         company: art.company,
@@ -276,10 +336,146 @@ export class XhsOpsService {
         })),
         usedPostId: used?.postId || null,
         usedStatus: used?.status || null,
-      });
-      if (rows.length >= limit) break;
+      };
+    });
+  }
+
+  /** 上传小红书配图（Codex CLI gpt-image-2 生成图或后台人工换图）至 OSS，返回公开直链与 key */
+  async uploadImageBase64(input: {
+    base64: string;
+    ext?: string;
+    prefix?: string;
+  }): Promise<{ key: string; url: string; size: number; contentType: string }> {
+    const raw = String(input.base64 || '').trim();
+    if (!raw) throw R.error('缺少图片数据');
+    const dataUrlMatch = /^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i.exec(
+      raw
+    );
+    const b64Body = dataUrlMatch ? dataUrlMatch[2] : raw;
+    const rawExt = (
+      dataUrlMatch?.[1] || String(input.ext || 'png').replace(/^\./, '')
+    ).toLowerCase();
+    const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+    if (!['png', 'jpg', 'webp'].includes(ext)) {
+      throw R.error('仅支持 png / jpg / webp 图片');
     }
-    return rows;
+    const buf = Buffer.from(b64Body, 'base64');
+    if (!buf.length || buf.length > 15 * 1024 * 1024) {
+      throw R.error('图片大小异常（需在 1B – 15MB 之间）');
+    }
+    const day = beijingDate().replace(/-/g, '');
+    const safePrefix = String(input.prefix || 'xhs-ops')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 24);
+    const relName = `${safePrefix || 'xhs-ops'}/${day}/${nanoid(12)}.${ext}`;
+    const objKey = await this.ossService.putImage(relName, buf);
+    return {
+      key: objKey,
+      url: `${OSS_PUBLIC_BASE}/${objKey}`,
+      size: buf.length,
+      contentType:
+        ext === 'jpg'
+          ? 'image/jpeg'
+          : ext === 'webp'
+          ? 'image/webp'
+          : 'image/png',
+    };
+  }
+
+  /** 安全代理下载 images/xhs-ops/ 下的 OSS 图片（供管理后台绕过 OSS CORS 打包下载全套图 ZIP） */
+  async downloadAsset(key: string) {
+    const clean = String(key || '').replace(/^\/+/, '');
+    if (
+      !clean.startsWith('images/xhs-ops/') ||
+      clean.includes('..') ||
+      clean.includes('\\')
+    ) {
+      throw R.error('非法图片路径');
+    }
+    const item = await this.ossService.getImageBuffer(clean);
+    if (!item) throw R.error('图片不存在');
+    return item;
+  }
+
+  /** 供本机 Codex CLI 运行器拉取候选选题（待用热帖 + 精选高分大厂面经 + 近期已发标题/风格用于轮换防重） */
+  async listCronCandidates(limit = 15) {
+    const [pendingTopics, unusedInterviews, recentPosts] = await Promise.all([
+      this.store.listTopics({ status: 'pending', limit }),
+      this.listSiteInterviews({ unusedOnly: true, limit }),
+      this.store.listPosts({ limit: 15 }),
+    ]);
+    return {
+      today: beijingDate(),
+      pendingTopics,
+      unusedInterviews,
+      recentPosts: recentPosts.map(p => ({
+        id: p.id,
+        channel: p.channel,
+        style: p.style,
+        title: p.title,
+        sourceType: p.sourceType,
+        sourceKey: p.sourceKey,
+        createdAt: p.createdAt,
+      })),
+    };
+  }
+
+  /** 接收本机 Codex CLI（interview-ops-writing + gpt-image-2）产出的高质量成稿并入库 */
+  async ingestCodexPost(input: {
+    id?: string;
+    channel: XhsChannel;
+    style?: string;
+    title: string;
+    altTitles?: string[];
+    body: string;
+    tags: string[];
+    images?: XhsPostImage[];
+    slides?: XhsSlide[];
+    sourceType?: XhsSourceType;
+    sourceKey?: string | null;
+    sourceMeta?: Record<string, any> | null;
+    topicId?: string;
+    publishNote?: string;
+  }): Promise<XhsPost> {
+    const title = dePangu(String(input.title || '').trim()).slice(0, 60);
+    if (!title) throw R.error('标题不能为空');
+    const body = dePangu(String(input.body || '').trim());
+    if (!body) throw R.error('正文不能为空');
+    const images = cleanImages(input.images);
+    const channel = normalizeChannel(input.channel);
+    const post = await this.store.savePost({
+      id: input.id,
+      channel,
+      status: 'draft',
+      style: String(input.style || '').trim(),
+      title,
+      altTitles: cleanAltTitles(
+        Array.isArray(input.altTitles)
+          ? input.altTitles.map(t => dePangu(String(t || '')))
+          : [],
+        title
+      ),
+      body,
+      tags: cleanTags(input.tags),
+      images,
+      slides: Array.isArray(input.slides) ? input.slides : [],
+      sourceType: input.sourceType || (input.topicId ? 'hot_topic' : 'manual'),
+      sourceKey: input.sourceKey || input.topicId || null,
+      sourceMeta: {
+        ...(input.sourceMeta || {}),
+        generator: 'codex-cli',
+        imageModel: images[0]?.model || 'gpt-image-2',
+        cronDay: beijingDate(),
+      },
+      publishNote: input.publishNote,
+    });
+    if (input.topicId) {
+      await this.store.updateTopic(input.topicId, {
+        status: 'used',
+        postId: post.id,
+      });
+    }
+    return post;
   }
 
   async listPosts(query: {

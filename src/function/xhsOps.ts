@@ -188,6 +188,88 @@ export class XhsOpsHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsOpsAssetsUpload',
+    path: '/xhs-ops/assets/upload',
+    method: 'post',
+  })
+  @NoAuth()
+  async uploadAsset(@Body(ALL) body: any, @Query('secret') secret?: string) {
+    this.ctx.set('Cache-Control', 'private, no-store');
+    const hasCron = this.assertCronSecret(secret);
+    if (!hasCron) {
+      this.ctx.status = 200;
+      await assertAdmin(this.ctx, this.redisService);
+    }
+    const data = await this.xhsOps.uploadImageBase64(body || {});
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsOpsAssetsDownload',
+    path: '/xhs-ops/assets/download',
+    method: 'get',
+  })
+  async downloadAsset(@Query('key') key: string) {
+    return this.runAdmin(async () => {
+      const asset = await this.xhsOps.downloadAsset(key);
+      return {
+        base64: asset.buffer.toString('base64'),
+        contentType: asset.contentType,
+      };
+    });
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsOpsCronCandidates',
+    path: '/xhs-ops/cron/candidates',
+    method: 'get',
+  })
+  @NoAuth()
+  async cronCandidates(
+    @Query('secret') secret?: string,
+    @Query('limit') limit?: string
+  ) {
+    if (!this.assertCronSecret(secret)) {
+      return { success: false, message: '未授权' };
+    }
+    const data = await this.xhsOps.listCronCandidates(
+      limit ? Number(limit) : 15
+    );
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsOpsCronIngest',
+    path: '/xhs-ops/cron/ingest',
+    method: 'post',
+  })
+  @NoAuth()
+  async cronIngest(@Body(ALL) body: any, @Query('secret') secret?: string) {
+    if (!this.assertCronSecret(secret)) {
+      return { success: false, message: '未授权' };
+    }
+    const data = await this.xhsOps.ingestCodexPost(body || {});
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsOpsCronDeletePost',
+    path: '/xhs-ops/cron/delete-post',
+    method: 'post',
+  })
+  @NoAuth()
+  async cronDeletePost(@Body(ALL) body: any, @Query('secret') secret?: string) {
+    if (!this.assertCronSecret(secret)) {
+      return { success: false, message: '未授权' };
+    }
+    const data = await this.xhsOps.updatePostStatus({
+      id: String(body?.id || ''),
+      delete: true,
+    });
+    return { success: true, data };
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     functionName: 'xhsOpsCronCollect',
     path: '/xhs-ops/cron/collect',
     method: 'post',

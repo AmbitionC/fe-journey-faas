@@ -1,10 +1,10 @@
 name: xhs-daily-ops
 
-# Agent Journey 小红书每日自动供料与备稿：
-# 每天北京时间 10:30（UTC 02:30）触发一次 /xhs-ops/cron/daily：
-#   1) 自动抓取牛客最新热榜求职讨论入管理后台「热帖选题池」；
-#   2) 若今日尚无备稿，自动生成 1 篇未发大厂真题多图 + 1 篇高热度热帖观点多图进「成稿箱」；
-#   3) 只存草稿，绝不自动发小红书，由管理员在后台审看微调后人工发布。
+# Agent Journey 小红书每日热帖选题池采集：
+# 每天北京时间 10:30（UTC 02:30）触发一次 /xhs-ops/cron/collect，
+# 自动抓取牛客最新热榜求职讨论入管理后台「热帖选题池」。
+# 注意：高质量成稿与 gpt-image-2 配图统一由本机 Codex CLI（加载 interview-ops-writing +
+# agent-journey-xhs-ops + 内置 image_gen）产出并入库，云端不再用弱模型自动塞草稿。
 
 on:
   schedule:
@@ -15,19 +15,19 @@ permissions:
   contents: read
 
 jobs:
-  daily:
+  collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - name: 触发小红书每日热帖采集与双栏备稿
+      - name: 采集牛客最新热榜求职讨论入选题池
         env:
           SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
           API_BASE: https://fe-journey-main-ktantdfjcs.cn-hangzhou.fcapp.run
         run: |
           set -euo pipefail
           if [ -z "$SYNC_SECRET" ]; then echo "缺少 SYNC_SECRET"; exit 1; fi
-          body=$(curl -sS --max-time 240 -X POST \
+          body=$(curl -sS --max-time 120 -X POST \
             -H "x-sync-secret: $SYNC_SECRET" \
-            "$API_BASE/xhs-ops/cron/daily")
+            "$API_BASE/xhs-ops/cron/collect")
           echo "$body"
           echo "$body" | grep -q '"success":true'

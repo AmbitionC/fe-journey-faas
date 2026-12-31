@@ -69,6 +69,15 @@ export interface XhsPointsSlide {
 
 export type XhsSlide = XhsCoverSlide | XhsQuestionsSlide | XhsPointsSlide;
 
+export interface XhsPostImage {
+  url: string;
+  key?: string;
+  caption?: string;
+  model?: string;
+  width?: number;
+  height?: number;
+}
+
 export interface XhsTopic {
   id: string;
   sourceId: string;
@@ -92,10 +101,12 @@ export interface XhsPost {
   id: string;
   channel: XhsChannel;
   status: XhsPostStatus;
+  style: string;
   title: string;
   altTitles: string[];
   body: string;
   tags: string[];
+  images: XhsPostImage[];
   slides: XhsSlide[];
   sourceType: XhsSourceType;
   sourceKey: string | null;
@@ -166,6 +177,44 @@ export function cleanAltTitles(raw: unknown, mainTitle = ''): string[] {
     seen.add(t);
     out.push(t);
     if (out.length >= 6) break;
+  }
+  return out;
+}
+
+/** 去除 AI 常见盘古空格与直角引号，保持真人手打排版（同步自 interview-ops-writing） */
+export function dePangu(text: string): string {
+  return String(text || '')
+    .replace(/([\u4e00-\u9fff])[ \t]+([A-Za-z0-9])/gu, '$1$2')
+    .replace(/([A-Za-z0-9])[ \t]+([\u4e00-\u9fff])/gu, '$1$2')
+    .replace(/[「」『』]/gu, '')
+    .trim();
+}
+
+export function cleanImages(raw: unknown): XhsPostImage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: XhsPostImage[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && /^https?:\/\//i.test(item.trim())) {
+      out.push({ url: item.trim() });
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const url = String(rec.url || '').trim();
+    if (!/^https?:\/\//i.test(url)) continue;
+    out.push({
+      url: url.slice(0, 500),
+      ...(rec.key ? { key: String(rec.key).slice(0, 240) } : {}),
+      ...(rec.caption ? { caption: String(rec.caption).slice(0, 200) } : {}),
+      ...(rec.model ? { model: String(rec.model).slice(0, 48) } : {}),
+      ...(Number.isFinite(Number(rec.width)) && Number(rec.width) > 0
+        ? { width: Math.round(Number(rec.width)) }
+        : {}),
+      ...(Number.isFinite(Number(rec.height)) && Number(rec.height) > 0
+        ? { height: Math.round(Number(rec.height)) }
+        : {}),
+    });
+    if (out.length >= 12) break;
   }
   return out;
 }
