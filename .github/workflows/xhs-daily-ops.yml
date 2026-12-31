@@ -1,0 +1,33 @@
+name: xhs-daily-ops
+
+# Agent Journey 小红书每日自动供料与备稿：
+# 每天北京时间 10:30（UTC 02:30）触发一次 /xhs-ops/cron/daily：
+#   1) 自动抓取牛客最新热榜求职讨论入管理后台「热帖选题池」；
+#   2) 若今日尚无备稿，自动生成 1 篇未发大厂真题多图 + 1 篇高热度热帖观点多图进「成稿箱」；
+#   3) 只存草稿，绝不自动发小红书，由管理员在后台审看微调后人工发布。
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 触发小红书每日热帖采集与双栏备稿
+        env:
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+          API_BASE: https://fe-journey-main-ktantdfjcs.cn-hangzhou.fcapp.run
+        run: |
+          set -euo pipefail
+          if [ -z "$SYNC_SECRET" ]; then echo "缺少 SYNC_SECRET"; exit 1; fi
+          body=$(curl -sS --max-time 240 -X POST \
+            -H "x-sync-secret: $SYNC_SECRET" \
+            "$API_BASE/xhs-ops/cron/daily")
+          echo "$body"
+          echo "$body" | grep -q '"success":true'
