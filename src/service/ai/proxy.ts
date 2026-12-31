@@ -341,6 +341,18 @@ export class AiProxyService {
     return this.complete(system, user, userId, 'eval', 1024);
   }
 
+  /** 通用结构化 JSON 补全（供运营工作台等管理端能力复用统一模型配置与计量）。 */
+  async completeJson<T>(
+    system: string,
+    user: string,
+    userId: string,
+    module: string,
+    maxTokens = 4096
+  ): Promise<{ data: T | null; raw: string }> {
+    const raw = await this.complete(system, user, userId, module, maxTokens);
+    return { data: this.parseJsonLoose<T>(raw), raw };
+  }
+
   /** AI 审 AI：复核自动生成的题目（PRD-08）。返回 {verdict, confidence, issues}。 */
   async reviewQuiz(
     p: QuizReviewParams,
