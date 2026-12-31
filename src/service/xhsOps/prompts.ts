@@ -84,7 +84,7 @@ ${qLines}
      - footerHint: "右滑看全 ${article.questions.length} 题 + 2 题拆解 →"
    - 中间 1–3 张 type="questions"：按 1..${
      article.questions.length
-   } **完整原序**拆分（每张最多 8 题，按主题拆成 2 个 groups，每条保留原题号如 "01".."${String(
+   } **完整原序**拆分（每张最多 8 题，按主题拆成 2 个 groups，字段严格用 { "title": "分组标题", "items": [{ "num": "01", "text": "..." }] }，保留连续原题号 "01".."${String(
     article.questions.length
   ).padStart(2, '0')}"，核心追问词用 ==高亮==）。
    - 最后 1 张 type="points"：
@@ -135,7 +135,7 @@ ${angleNote ? `\n运营指定切入观点：${angleNote}` : ''}
      - subtitle: 一行短副标题（<=26字）
      - cardLabel: "原帖关键细节 · 内行 10 秒视角"
      - quoteMetaLeft / quoteMetaRight: 如 "原帖场景摘录" / "真实痛点"
-     - quoteText: 从原帖提炼 1–2 行最扎心的真实细节，用 [黑框圈出] 和 ~~红笔划掉~~ 标出反差词！
+     - quoteText: 从原帖提炼 1–2 行最扎心的真实细节；可用 [要框出的2-6字原词] 加黑框、用 ~~要划掉的错误做法~~ 加红笔删除线制造反差（绝对禁止把“黑框圈出”“红笔划掉”这几个提示字写进正文！）
      - verdictTag: "一线研发 / 面试官的直白反应"
      - verdictText: 一针见血的一句判断（<=42字）
      - footerHint: "右滑看 3 步实在改法 →"
@@ -143,7 +143,7 @@ ${angleNote ? `\n运营指定切入观点：${angleNote}` : ''}
      - badge: 同上
      - title: 先拆清最核心的误区或两笔账（<=16字）
      - subtitle: 一句大白话说明（<=26字）
-     - split: 两个对比框（如“表面问题 vs 真正原因”），第二个设 alert: true
+     - split: 必须是长度为 2 的数组 [ { "kicker": "表面现象", "title": "简短标题", "body": "2句以内对比说明" }, { "kicker": "真实卡点", "title": "简短标题", "body": "2句以内对比说明", "alert": true } ]
      - cards: 1 张重点拆解卡（3 条 bullets + 1 条 tip）
      - footerHint: "下一页：具体怎么改？ →"
    - 第 3 张 type="points"：
@@ -347,6 +347,91 @@ export function buildFallbackInterviewPost(
   };
 }
 
+function stripPromptPlaceholders(text: string): string {
+  return String(text || '')
+    .replace(/\[(?:黑框圈出|红笔划掉|高亮)\]/g, '')
+    .replace(/~~(?:红笔划掉|删除线)~~/g, '')
+    .replace(/==(?:高亮|重点词)==/g, '')
+    .trim();
+}
+
+function normalizeSplitField(
+  rawSplit: any
+): XhsPointsSlide['split'] | undefined {
+  const toCard = (item: any, fallbackKicker: string, defaultAlert = false) => {
+    if (!item || typeof item !== 'object') return null;
+    const title = String(item.title || item.label || '').trim();
+    const body = String(item.body || item.text || '').trim();
+    if (!title && !body) return null;
+    const kicker = String(item.kicker || fallbackKicker).trim();
+    return {
+      kicker,
+      title: title || kicker,
+      body,
+      ...(item.alert ?? defaultAlert ? { alert: true } : {}),
+    };
+  };
+  if (Array.isArray(rawSplit) && rawSplit.length >= 2) {
+    const a = toCard(rawSplit[0], '常见做法', false);
+    const b = toCard(rawSplit[1], '真实情况', true);
+    if (a && b) return [a, b];
+  } else if (rawSplit && typeof rawSplit === 'object') {
+    const a = toCard(rawSplit.left, '对比视角 A', false);
+    const b = toCard(rawSplit.right, '重点警惕', true);
+    if (a && b) return [a, b];
+  }
+  return undefined;
+}
+
+function normalizeSlide(rawSlide: any): XhsSlide | null {
+  if (!rawSlide || typeof rawSlide !== 'object') return null;
+  if (rawSlide.type === 'cover') {
+    return {
+      ...rawSlide,
+      type: 'cover',
+      quoteText: rawSlide.quoteText
+        ? stripPromptPlaceholders(rawSlide.quoteText)
+        : rawSlide.quoteText,
+      verdictText: stripPromptPlaceholders(rawSlide.verdictText || ''),
+    } as XhsCoverSlide;
+  }
+  if (rawSlide.type === 'questions') {
+    const groups = Array.isArray(rawSlide.groups)
+      ? rawSlide.groups.map((g: any) => ({
+          title: String(g?.title || g?.label || '真题清单').trim(),
+          items: Array.isArray(g?.items)
+            ? g.items.map((it: any, idx: number) => ({
+                num: String(
+                  it?.num || it?.no || String(idx + 1).padStart(2, '0')
+                ).trim(),
+                text: String(it?.text || '').trim(),
+              }))
+            : [],
+        }))
+      : [];
+    return {
+      ...rawSlide,
+      type: 'questions',
+      groups,
+    } as XhsQuestionsSlide;
+  }
+  if (rawSlide.type === 'points') {
+    const split = normalizeSplitField(rawSlide.split);
+    const slide: XhsPointsSlide = {
+      ...rawSlide,
+      type: 'points',
+      cards: Array.isArray(rawSlide.cards) ? rawSlide.cards : [],
+    };
+    if (split) {
+      slide.split = split;
+    } else {
+      delete slide.split;
+    }
+    return slide;
+  }
+  return null;
+}
+
 export function normalizeGeneratedDraft(
   raw: Partial<GeneratedDraftPayload> | null,
   fallback: GeneratedDraftPayload,
@@ -361,12 +446,9 @@ export function normalizeGeneratedDraft(
   const tags = cleanTags(raw.tags);
   const altTitles = cleanAltTitles(raw.altTitles, title);
   const validSlides = Array.isArray(raw.slides)
-    ? raw.slides.filter(
-        s =>
-          s &&
-          typeof s === 'object' &&
-          (s.type === 'cover' || s.type === 'questions' || s.type === 'points')
-      )
+    ? raw.slides
+        .map(s => normalizeSlide(s))
+        .filter((s): s is XhsSlide => s !== null)
     : [];
   return {
     title: title || fallback.title,
