@@ -124,6 +124,57 @@ describe('xhsOps V2', () => {
         comments: 4,
       });
       assert.ok(op.user.includes('pytest 12条用例'));
+
+      // Verify schema normalization of LLM variant keys (label/no/split.{left,right}/placeholder cleanup)
+      const normalizedVariants = normalizeGeneratedDraft(
+        {
+          title: '实测规范化',
+          body: '正文内容',
+          slides: [
+            {
+              type: 'cover',
+              badge: '求职实话',
+              meta: '实习',
+              title: '主标题',
+              subtitle: '副标题',
+              cardLabel: '摘录',
+              mode: 'quote',
+              quoteText: '交活就[黑框圈出]冷嘲热讽',
+              verdictText: '先看标准',
+              footerHint: '右滑',
+            },
+            {
+              type: 'questions',
+              badge: '题单',
+              title: '原序',
+              groups: [
+                {
+                  label: '上线追问',
+                  items: [{ no: '04', text: '上线了吗？' }],
+                } as any,
+              ],
+            },
+            {
+              type: 'points',
+              badge: '拆解',
+              title: '对比',
+              split: {
+                left: { label: '严格管理', text: '给标准' },
+                right: { label: '针对霸凌', text: '卡信息', alert: true },
+              } as any,
+              cards: [],
+            },
+          ],
+        },
+        fallback,
+        'opinion'
+      );
+      assert.strictEqual((normalizedVariants.slides[0] as any).quoteText, '交活就冷嘲热讽');
+      assert.strictEqual((normalizedVariants.slides[1] as any).groups[0].title, '上线追问');
+      assert.strictEqual((normalizedVariants.slides[1] as any).groups[0].items[0].num, '04');
+      assert.ok(Array.isArray((normalizedVariants.slides[2] as any).split));
+      assert.strictEqual((normalizedVariants.slides[2] as any).split[0].title, '严格管理');
+      assert.strictEqual((normalizedVariants.slides[2] as any).split[1].alert, true);
     });
   });
 
