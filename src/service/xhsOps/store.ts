@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'crypto';
 import { Provide } from '@midwayjs/core';
 import { InjectDataSource } from '@midwayjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -192,6 +193,18 @@ export class XhsOpsStore {
             }
           }
         }
+
+        // 本机运行器作用域令牌表（仅存 SHA-256 哈希，不碰 FC s.yaml 环境变量）
+        await this.q(`CREATE TABLE IF NOT EXISTS xhs_ops_runner_token (
+          id VARCHAR(36) PRIMARY KEY,
+          token_hash CHAR(64) NOT NULL,
+          label VARCHAR(64) NOT NULL DEFAULT 'local-mac',
+          revoked TINYINT(1) NOT NULL DEFAULT 0,
+          last_used_at VARCHAR(32) NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uk_token_hash (token_hash),
+          KEY idx_revoked_created (revoked, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       })().catch(err => {
         this.schemaReady = null;
         throw err;
@@ -546,5 +559,63 @@ export class XhsOpsStore {
       [channel, day, day]
     );
     return Number(rows?.[0]?.c || 0);
+  }
+
+  /** 签发仅供本机小红书运行器使用的作用域令牌（xrt_ 前缀，仅存 SHA-256 哈希，自动吊销旧令牌） */
+  async issueRunnerToken(
+    label = 'local-mac'
+  ): Promise<{ token: string; prefix: string; createdAt: string }> {
+    await this.ensureSchema();
+    const token = `xrt_${randomBytes(24).toString('hex')}`;
+    const hash = createHash('sha256').update(token).digest('hex');
+    await this.q(
+      'UPDATE xhs_ops_runner_token SET revoked = 1 WHERE revoked = 0'
+    );
+    await this.q(
+      'INSERT INTO xhs_ops_runner_token (id, token_hash, label, revoked) VALUES (?, ?, ?, 0)',
+      [nanoid(12), hash, String(label || 'local-mac').slice(0, 64)]
+    );
+    return {
+      token,
+      prefix: token.slice(0, 10),
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  async verifyRunnerToken(rawToken: string): Promise<boolean> {
+    if (!rawToken || !rawToken.startsWith('xrt_') || rawToken.length < 24) {
+      return false;
+    }
+    await this.ensureSchema();
+    const hash = createHash('sha256').update(rawToken).digest('hex');
+    const rows = await this.q(
+      'SELECT id FROM xhs_ops_runner_token WHERE token_hash = ? AND revoked = 0 LIMIT 1',
+      [hash]
+    );
+    if (!rows?.[0]?.id) return false;
+    await this.q(
+      'UPDATE xhs_ops_runner_token SET last_used_at = ? WHERE id = ?',
+      [new Date().toISOString(), rows[0].id]
+    ).catch(() => {});
+    return true;
+  }
+
+  async runnerTokenStatus(): Promise<{
+    configured: boolean;
+    activeCount: number;
+    lastUsedAt: string | null;
+    createdAt: string | null;
+  }> {
+    await this.ensureSchema();
+    const rows = await this.q(
+      'SELECT last_used_at, created_at FROM xhs_ops_runner_token WHERE revoked = 0 ORDER BY created_at DESC'
+    );
+    const list = rows || [];
+    return {
+      configured: list.length > 0,
+      activeCount: list.length,
+      lastUsedAt: list[0]?.last_used_at ? String(list[0].last_used_at) : null,
+      createdAt: list[0]?.created_at ? isoStr(list[0].created_at) : null,
+    };
   }
 }

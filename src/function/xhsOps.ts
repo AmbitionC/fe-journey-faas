@@ -45,16 +45,23 @@ export class XhsOpsHTTPService {
     return { success: true, data };
   }
 
-  private assertCronSecret(secret?: string) {
+  private async assertCronOrRunner(secret?: string): Promise<boolean> {
     const expected = this.syncSecret || process.env.SYNC_SECRET || '';
     const headerSecret = String(
-      this.ctx.header?.['x-sync-secret'] || secret || ''
-    );
-    if (!secretMatches(expected, headerSecret)) {
-      this.ctx.status = 401;
-      return false;
+      this.ctx.header?.['x-sync-secret'] ||
+        this.ctx.header?.['x-xhs-runner-token'] ||
+        secret ||
+        ''
+    ).trim();
+    if (secretMatches(expected, headerSecret)) {
+      return true;
     }
-    return true;
+    if (headerSecret.startsWith('xrt_')) {
+      const ok = await this.xhsOps.verifyRunnerToken(headerSecret);
+      if (ok) return true;
+    }
+    this.ctx.status = 401;
+    return false;
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
@@ -188,6 +195,24 @@ export class XhsOpsHTTPService {
   }
 
   @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsOpsRunnerTokenStatus',
+    path: '/xhs-ops/runner-token/status',
+    method: 'get',
+  })
+  async runnerTokenStatus() {
+    return this.runAdmin(() => this.xhsOps.runnerTokenStatus());
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
+    functionName: 'xhsOpsRunnerTokenIssue',
+    path: '/xhs-ops/runner-token/issue',
+    method: 'post',
+  })
+  async runnerTokenIssue(@Body(ALL) body: any) {
+    return this.runAdmin(() => this.xhsOps.issueRunnerToken(body?.label));
+  }
+
+  @ServerlessTrigger(ServerlessTriggerType.HTTP, {
     functionName: 'xhsOpsAssetsUpload',
     path: '/xhs-ops/assets/upload',
     method: 'post',
@@ -195,7 +220,7 @@ export class XhsOpsHTTPService {
   @NoAuth()
   async uploadAsset(@Body(ALL) body: any, @Query('secret') secret?: string) {
     this.ctx.set('Cache-Control', 'private, no-store');
-    const hasCron = this.assertCronSecret(secret);
+    const hasCron = await this.assertCronOrRunner(secret);
     if (!hasCron) {
       this.ctx.status = 200;
       await assertAdmin(this.ctx, this.redisService);
@@ -229,7 +254,7 @@ export class XhsOpsHTTPService {
     @Query('secret') secret?: string,
     @Query('limit') limit?: string
   ) {
-    if (!this.assertCronSecret(secret)) {
+    if (!(await this.assertCronOrRunner(secret))) {
       return { success: false, message: '未授权' };
     }
     const data = await this.xhsOps.listCronCandidates(
@@ -245,7 +270,7 @@ export class XhsOpsHTTPService {
   })
   @NoAuth()
   async cronIngest(@Body(ALL) body: any, @Query('secret') secret?: string) {
-    if (!this.assertCronSecret(secret)) {
+    if (!(await this.assertCronOrRunner(secret))) {
       return { success: false, message: '未授权' };
     }
     const data = await this.xhsOps.ingestCodexPost(body || {});
@@ -259,7 +284,7 @@ export class XhsOpsHTTPService {
   })
   @NoAuth()
   async cronDeletePost(@Body(ALL) body: any, @Query('secret') secret?: string) {
-    if (!this.assertCronSecret(secret)) {
+    if (!(await this.assertCronOrRunner(secret))) {
       return { success: false, message: '未授权' };
     }
     const data = await this.xhsOps.updatePostStatus({
@@ -276,7 +301,7 @@ export class XhsOpsHTTPService {
   })
   @NoAuth()
   async cronCollect(@Query('secret') secret?: string) {
-    if (!this.assertCronSecret(secret)) {
+    if (!(await this.assertCronOrRunner(secret))) {
       return { success: false, message: '未授权' };
     }
     const data = await this.xhsOps.collectHotTopics(20);
@@ -297,7 +322,7 @@ export class XhsOpsHTTPService {
   })
   @NoAuth()
   async cronDaily(@Query('secret') secret?: string) {
-    if (!this.assertCronSecret(secret)) {
+    if (!(await this.assertCronOrRunner(secret))) {
       return { success: false, message: '未授权' };
     }
     const data = await this.xhsOps.runDailyCron('xhs-cron');

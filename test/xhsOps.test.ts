@@ -342,5 +342,62 @@ describe('xhsOps V2', () => {
       assert.strictEqual(interviewPost.sourceKey, 'alibaba-ai-41');
       assert.ok(interviewPost.body.includes('复杂场景下 MCP 协议应该怎么设计？'));
     });
+
+    it('issues, verifies, and rotates SHA-256 scoped runner tokens', async () => {
+      const { XhsOpsStore } = require('../src/service/xhsOps/store');
+      const store = new XhsOpsStore();
+      const rows: any[] = [];
+      store.schemaReady = Promise.resolve();
+      store.q = async (sql: string, params: any[] = []) => {
+        if (sql.startsWith('UPDATE xhs_ops_runner_token SET revoked = 1')) {
+          rows.forEach((r) => {
+            r.revoked = 1;
+          });
+          return [];
+        }
+        if (sql.startsWith('INSERT INTO xhs_ops_runner_token')) {
+          rows.push({
+            id: params[0],
+            token_hash: params[1],
+            label: params[2],
+            revoked: 0,
+            last_used_at: null,
+            created_at: new Date(),
+          });
+          return [];
+        }
+        if (sql.includes('WHERE token_hash = ? AND revoked = 0')) {
+          return rows.filter((r) => r.token_hash === params[0] && r.revoked === 0);
+        }
+        if (sql.startsWith('UPDATE xhs_ops_runner_token SET last_used_at')) {
+          const hit = rows.find((r) => r.id === params[1]);
+          if (hit) hit.last_used_at = params[0];
+          return [];
+        }
+        if (sql.includes('SELECT last_used_at, created_at FROM xhs_ops_runner_token')) {
+          return rows.filter((r) => r.revoked === 0);
+        }
+        return [];
+      };
+
+      const s0 = await store.runnerTokenStatus();
+      assert.strictEqual(s0.configured, false);
+
+      const first = await store.issueRunnerToken('mac-1');
+      assert.ok(first.token.startsWith('xrt_'));
+      assert.strictEqual(await store.verifyRunnerToken(first.token), true);
+      assert.strictEqual(await store.verifyRunnerToken('xrt_wrong_token_value_123456'), false);
+      assert.strictEqual(await store.verifyRunnerToken('bad'), false);
+
+      const s1 = await store.runnerTokenStatus();
+      assert.strictEqual(s1.configured, true);
+      assert.strictEqual(s1.activeCount, 1);
+      assert.ok(s1.lastUsedAt);
+
+      // Re-issuing revokes the previous token immediately
+      const second = await store.issueRunnerToken('mac-2');
+      assert.strictEqual(await store.verifyRunnerToken(first.token), false);
+      assert.strictEqual(await store.verifyRunnerToken(second.token), true);
+    });
   });
 });
