@@ -223,6 +223,18 @@ export class XhsOpsService {
     };
   }
 
+  async issueRunnerToken(label?: string) {
+    return this.store.issueRunnerToken(label);
+  }
+
+  async verifyRunnerToken(rawToken: string) {
+    return this.store.verifyRunnerToken(rawToken);
+  }
+
+  async runnerTokenStatus() {
+    return this.store.runnerTokenStatus();
+  }
+
   async listTopics(query: { status?: string; q?: string; limit?: number }) {
     return this.store.listTopics(query);
   }
